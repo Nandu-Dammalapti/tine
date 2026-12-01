@@ -218,6 +218,33 @@ def test_an_unknown_cost_makes_the_routing_cost_unknown_not_zero():
     assert report["unknown_routing_cost_requests"] == 1 and report["comparable_verified_requests"] == 0
 
 
+@pytest.mark.parametrize("accepted", [False, True])
+@pytest.mark.parametrize("answer_cost", [None, 2.0])
+def test_run_policy_preserves_known_spending_from_a_partially_priced_check(accepted, answer_cost):
+    policy = {**JUDGED, "stages": JUDGED["stages"][:1]}
+    call, made = caller({"a": "patch", "big": "fallback"}, {"a": answer_cost, "big": 10.0})
+    outcome = run_policy(policy, call, checks={"tests+judge": lambda result: {
+        "passed": accepted, "cost_usd": None, "known_cost_usd": 0.5,
+    }})
+    assert made == (["a"] if accepted else ["a", "big"])
+    assert outcome["answer_cost_usd"] == (answer_cost if accepted else 10.0)
+    assert outcome["routing_cost_usd"] is None
+    assert outcome["unknown_cost_calls"] == 1 + (answer_cost is None)
+    assert outcome["known_routing_cost_usd"] == pytest.approx(
+        0.5 + (0.0 if accepted else (answer_cost or 0.0)))
+    assert outcome["checks"][0]["known_cost_usd"] == 0.5
+
+
+def test_run_policy_does_not_add_partial_spending_to_a_known_check_total():
+    policy = {**JUDGED, "stages": JUDGED["stages"][:1]}
+    call, _ = caller({"a": "patch"})
+    outcome = run_policy(policy, call, checks={"tests+judge": lambda result: {
+        "passed": True, "cost_usd": 0.75, "known_cost_usd": 0.5,
+    }})
+    assert outcome["routing_cost_usd"] == outcome["known_routing_cost_usd"] == 0.75
+    assert outcome["unknown_cost_calls"] == 0
+
+
 @pytest.mark.parametrize("cost", [float("nan"), float("inf"), -1.0, 10**400, 1e300, True, "0.5"])
 def test_a_check_cost_that_is_not_a_usable_amount_is_unknown(cost):
     policy = {"version": 1, "frontier": "big", "guarantee": {"certified": True, "epsilon": 0.04, "delta": 0.05, "bound": 0.03},
