@@ -484,6 +484,7 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
     When any call or check has no known cost (``unknown_cost_calls``), the routing
     cost is not known either and ``routing_cost_usd`` is None, never a partial sum
     that would read as the whole; the part that is known is ``known_routing_cost_usd``.
+    This includes a check's ``known_cost_usd`` when its total cost is unknown.
     A model that appears in two stages is called once per request; the frozen
     estimate charges it each time, so live cost can only be lower on that account.
     """
@@ -509,7 +510,10 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
         return result
 
     def finish(result, model: str, stage):
-        known = [entry["cost_usd"] for entry in calls + check_runs if entry["cost_usd"] is not None]
+        # _check_run keeps validated partial spending when a multi-step check
+        # cannot price every step. Retain it without treating the total as known.
+        known = [entry["cost_usd"] if entry["cost_usd"] is not None else entry.get("known_cost_usd", 0.0)
+                 for entry in calls + check_runs]
         answer_cost = known_cost(result.get("cost_usd"))
         total = math.fsum(known)
         unknown = sum(entry["cost_usd"] is None for entry in calls + check_runs)
