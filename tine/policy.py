@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -522,13 +523,11 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
     def passes(name: str, model: str, result) -> bool:
         try:
             verdict = checks[name](result)
-            # An unusable return value is a failed check too, not a routing error.
-            entry = _check_run(name, model, verdict)
         except Exception as error:  # a broken check must not accept an answer or fail the request
             check_runs.append({"check": name, "model": model, "passed": False, "cost_usd": None,
                                **describe_failure(error)})
             return False
-        check_runs.append(entry)
+        check_runs.append(_check_run(name, model, verdict))
         return check_runs[-1]["passed"]
 
     for index, stage in enumerate(policy["stages"]):
@@ -581,6 +580,11 @@ def _check_run(name: str, model: str, verdict: dict) -> dict:
     failed closed may say why (``error``, and ``status`` for an HTTP reply). A check
     that says why it did not pass (a short ``reason`` such as ``request_too_long``)
     keeps that reason."""
+    if not isinstance(verdict, Mapping):
+        # A callback with a missing return, or a bare approval instead of a
+        # verdict, must reject its stage without interrupting fallback.
+        return {"check": name, "model": model, "passed": False, "cost_usd": None,
+                "error": "InvalidCheckVerdict"}
     run = {"check": name, "model": model, "passed": verdict.get("passed") is True,
            "cost_usd": known_cost(verdict.get("cost_usd")),
            "error": verdict["error"] if isinstance(verdict.get("error"), str) and verdict["error"] else None,
@@ -663,14 +667,13 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
             verdict = checks[name](result)
             if inspect.isawaitable(verdict):
                 verdict = await verdict
-            entry = {**_check_run(name, model, verdict), "checked_model": model}
         except Exception as error:
             checking.remove((name, model))
             check_runs.append({"check": name, "model": model, "passed": False, "cost_usd": None,
                                **describe_failure(error), "checked_model": model})
             return False
         checking.remove((name, model))
-        check_runs.append(entry)
+        check_runs.append({**_check_run(name, model, verdict), "checked_model": model})
         return check_runs[-1]["passed"]
 
     async def stages():

@@ -184,7 +184,7 @@ def test_malformed_check_verdict_falls_back_and_retains_spending(verdict):
     assert outcome["routing_cost_usd"] is None
     assert outcome["known_routing_cost_usd"] == 2.0 and outcome["unknown_cost_calls"] == 1
     assert outcome["checks"] == [{"check": "tests+judge", "model": "a", "passed": False,
-                                  "cost_usd": None, "error": "AttributeError"}]
+                                  "cost_usd": None, "error": "InvalidCheckVerdict"}]
 
 
 @pytest.mark.parametrize("awaitable", [False, True])
@@ -214,7 +214,7 @@ def test_async_malformed_check_verdict_rejects_and_preserves_audit(awaitable, la
     assert [entry["model"] for entry in outcome["calls"]] == made
     assert all(entry["cost_usd"] == 2.0 for entry in outcome["calls"])
     assert outcome["checks"][0] == {"check": "tests+judge", "model": "a", "passed": False,
-                                     "cost_usd": None, "error": "AttributeError", "checked_model": "a"}
+                                     "cost_usd": None, "error": "InvalidCheckVerdict", "checked_model": "a"}
     if later_stage:
         assert outcome["checks"][1]["passed"] and outcome["checks"][1]["cost_usd"] == 0.5
 
