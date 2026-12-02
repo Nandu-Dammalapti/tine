@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -579,6 +580,11 @@ def _check_run(name: str, model: str, verdict: dict) -> dict:
     failed closed may say why (``error``, and ``status`` for an HTTP reply). A check
     that says why it did not pass (a short ``reason`` such as ``request_too_long``)
     keeps that reason."""
+    if not isinstance(verdict, Mapping):
+        # A callback with a missing return, or a bare approval instead of a
+        # verdict, must reject its stage without interrupting fallback.
+        return {"check": name, "model": model, "passed": False, "cost_usd": None,
+                "error": "InvalidCheckVerdict"}
     run = {"check": name, "model": model, "passed": verdict.get("passed") is True,
            "cost_usd": known_cost(verdict.get("cost_usd")),
            "error": verdict["error"] if isinstance(verdict.get("error"), str) and verdict["error"] else None,
