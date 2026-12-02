@@ -174,6 +174,51 @@ def test_a_failing_check_escalates_and_a_missing_check_runs_nothing():
     assert made == []
 
 
+@pytest.mark.parametrize("verdict", [None, True, ["accept"]])
+def test_malformed_check_verdict_falls_back_and_retains_spending(verdict):
+    policy = {**JUDGED, "stages": JUDGED["stages"][:1]}
+    call, made = caller({"a": "patch", "big": "fallback"}, {"a": 2.0, "big": 10.0})
+    outcome = run_policy(policy, call, checks={"tests+judge": lambda result: verdict})
+    assert made == ["a", "big"] and outcome["stage"] == "frontier"
+    assert outcome["answer_cost_usd"] == 10.0
+    assert outcome["routing_cost_usd"] is None
+    assert outcome["known_routing_cost_usd"] == 2.0 and outcome["unknown_cost_calls"] == 1
+    assert outcome["checks"] == [{"check": "tests+judge", "model": "a", "passed": False,
+                                  "cost_usd": None, "error": "AttributeError"}]
+
+
+@pytest.mark.parametrize("awaitable", [False, True])
+@pytest.mark.parametrize("later_stage", [False, True])
+def test_async_malformed_check_verdict_rejects_and_preserves_audit(awaitable, later_stage):
+    policy = {**JUDGED, "stages": JUDGED["stages"] if later_stage else JUDGED["stages"][:1]}
+    made = []
+
+    async def call(model):
+        made.append(model)
+        return {"model": model, "answer": "patch", "cost_usd": 2.0}
+
+    def check(result):
+        # A missing return in the first branch must reject that stage.
+        if result["model"] == "b":
+            return {"passed": True, "cost_usd": 0.5}
+
+    async def async_check(result):
+        return check(result)
+
+    outcome = asyncio.run(run_stages_async(policy, call, checks={
+        "tests+judge": async_check if awaitable else check,
+    }))
+    assert made == (["a", "b"] if later_stage else ["a"])
+    assert outcome["accepted"] is later_stage
+    assert outcome["served_by"] == ("b" if later_stage else None)
+    assert [entry["model"] for entry in outcome["calls"]] == made
+    assert all(entry["cost_usd"] == 2.0 for entry in outcome["calls"])
+    assert outcome["checks"][0] == {"check": "tests+judge", "model": "a", "passed": False,
+                                     "cost_usd": None, "error": "AttributeError", "checked_model": "a"}
+    if later_stage:
+        assert outcome["checks"][1]["passed"] and outcome["checks"][1]["cost_usd"] == 0.5
+
+
 def test_freeze_policy_names_the_measured_check_on_single_model_stages():
     frame, checks = recorded()
     frame["model"] = frame.model.replace({"a+b": "cheap"})
