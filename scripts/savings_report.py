@@ -19,6 +19,8 @@ running proxy owns, so this script attaches a read-only connection to them witho
 running their constructors. Their own ``report`` methods still do all the arithmetic.
 A running proxy keeps its newest rows in ``ledger.sqlite3-wal``. To report on a copy,
 make it with ``python -m tine backup-ledger``: the main file copied alone lacks them.
+The HTML output must not replace an input file or the ledger's SQLite sidecars,
+including through symbolic or hard links.
 
 ``--report-json`` builds the page from a saved report instead of a ledger: a JSON
 file with a ``shadow_report`` and/or ``ledger_report`` object, such as the output of
@@ -215,6 +217,20 @@ def build(*, tenant: str, ledger: Path | None = None, report_json: Path | None =
                   note=" ".join(notes) or None)
 
 
+def check_output_path(output: Path, *, ledger: Path | None, report_json: Path | None,
+                      policy: Path | None) -> None:
+    """Keep the HTML destination separate from inputs and SQLite support files."""
+    protected = [path for path in (ledger, report_json, policy) if path is not None]
+    if ledger is not None:
+        # open_read_only resolves the ledger before connecting. Protect that
+        # database's sidecars even when SQLite has not created them yet.
+        protected.extend(Path(f"{ledger.resolve()}{suffix}") for suffix in ("-wal", "-shm", "-journal"))
+    destination = output.resolve()
+    for path in protected:
+        if destination == path.resolve() or (output.exists() and path.exists() and output.samefile(path)):
+            raise ValueError(f"Output must not overwrite an input or SQLite support file: {path}")
+
+
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     source = parser.add_mutually_exclusive_group(required=True)
@@ -234,6 +250,7 @@ def main(argv=None) -> None:
     parser.add_argument("--output", type=Path, required=True, help="HTML file to write")
     args = parser.parse_args(argv)
     try:
+        check_output_path(args.output, ledger=args.ledger, report_json=args.report_json, policy=args.policy)
         page = build(tenant=args.tenant, ledger=args.ledger, report_json=args.report_json, policy=args.policy,
                      provider=args.provider, generated_at=args.generated_at, note=args.note)
         args.output.parent.mkdir(parents=True, exist_ok=True)
