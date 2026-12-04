@@ -126,6 +126,31 @@ def test_simulated_passes_never_reject_right_answers():
     assert 0.07 < wrong.mean() < 0.13
 
 
+@pytest.mark.parametrize("entrypoint", ["plain", "gated", "variants"])
+@pytest.mark.parametrize("missing_part", ["choose", "certify", "both"])
+def test_certification_requires_explicit_check_results(entrypoint, missing_part):
+    from tine.cascade import certify_chain, certify_gated_chain, certify_policies
+
+    outcomes = np.ones((400, 2), dtype=bool)
+    outcomes[:200, 0] = False
+    costs = np.tile([1.0, 10.0], (400, 1))
+    # Explicitly unchecked answers lose half the tasks. A missing matrix must
+    # never switch to the simulator's perfect catch assumption and certify them.
+    choose = (outcomes, costs, np.ones_like(outcomes), None)
+    certify = (outcomes.copy(), costs.copy(), np.ones_like(outcomes), None)
+    if missing_part in ("choose", "both"):
+        choose = (*choose[:2], None, None)
+    if missing_part in ("certify", "both"):
+        certify = (*certify[:2], None, None)
+    with pytest.raises(ValueError, match="explicit check results"):
+        if entrypoint == "plain":
+            certify_chain([[0]], choose[:3], certify[:3], 1, epsilon=0.04, delta=0.05)
+        elif entrypoint == "gated":
+            certify_gated_chain([[0]], [None], choose, certify, 1, epsilon=0.04, delta=0.05)
+        else:
+            certify_policies([[0]], [("fixture", choose, certify)], 1, epsilon=0.04, delta=0.05)
+
+
 def test_certification_falls_back_when_certify_part_disagrees():
     n = 400
     good = np.ones((n, 3), dtype=bool)
