@@ -19,6 +19,7 @@ reads each request's served model, answer cost and routing cost back from the le
 Replay requires one tenant's known grades, recorded answers and token counts for
 every requested task and policy model. Missing evidence is an error, not a failed
 answer or an assumed frontier result.
+The output must not overwrite any supplied input, including through a symbolic or hard link.
 When a policy was frozen for a different deployment tenant, its recorded
 ``provenance.outcomes_tenant`` also identifies valid source outcomes; the replay
 still runs under the policy's deployment tenant.
@@ -221,6 +222,12 @@ def main(argv=None) -> None:
     parser.add_argument("--limit", type=int)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.output is not None:
+        destination = args.output.resolve()
+        for source in (args.outcomes, args.answers, args.policy, args.prices, args.group_outcomes):
+            if source is not None and (destination == source.resolve() or (
+                    args.output.exists() and source.exists() and args.output.samefile(source))):
+                raise ValueError(f"Output must not overwrite replay input: {source}")
     policy = json.loads(args.policy.read_text(encoding="utf-8"))
     outcomes = read_outcomes(args.outcomes)
     if outcomes.tenant.nunique() != 1:

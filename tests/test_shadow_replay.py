@@ -38,6 +38,52 @@ def frozen_group():
     return frame, policy
 
 
+@pytest.fixture
+def replay_files(frozen_group, tmp_path):
+    frame, policy = frozen_group
+    paths = {name: tmp_path / filename for name, filename in (
+        ("outcomes", "outcomes.jsonl"), ("group-outcomes", "group.jsonl"),
+        ("answers", "answers.csv"), ("policy", "policy.json"), ("prices", "prices.json"))}
+    for name in ("outcomes", "group-outcomes"):
+        write_outcomes(frame, paths[name])
+    with paths["answers"].open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("task_id", "model", "answer"))
+        writer.writerows((row.task_id, row.model, "A") for row in frame.itertuples())
+    paths["policy"].write_text(json.dumps(policy))
+    paths["prices"].write_text(json.dumps({model: {"input_per_million": 1, "output_per_million": 1}
+                                          for model in frame.model.unique()}))
+    return paths
+
+
+@pytest.mark.parametrize("source", ["outcomes", "group-outcomes", "answers", "policy", "prices"])
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_replay_output_cannot_replace_recorded_evidence(replay_files, tmp_path, source, alias):
+    before = {name: path.read_bytes() for name, path in replay_files.items()}
+    output = replay_files[source]
+    if alias != "same":
+        output = tmp_path / "report.json"
+        if alias == "symlink":
+            output.symlink_to(replay_files[source])
+        else:
+            output.hardlink_to(replay_files[source])
+    arguments = [part for name, path in replay_files.items() for part in (f"--{name}", str(path))]
+    with pytest.raises(ValueError, match="Output must not overwrite"):
+        replay_module.main([*arguments, "--output", str(output)])
+    assert {name: path.read_bytes() for name, path in replay_files.items()} == before
+
+
+def test_replay_cli_writes_a_separate_report_and_preserves_inputs(replay_files, tmp_path, capsys):
+    before = {name: path.read_bytes() for name, path in replay_files.items()}
+    output = tmp_path / "reports" / "report.json"
+    arguments = [part for name, path in replay_files.items() for part in (f"--{name}", str(path))]
+    replay_module.main([*arguments, "--output", str(output)])
+    report = json.loads(output.read_text())
+    assert report["requests"] > 0 and "graded" in report
+    assert json.loads(capsys.readouterr().out) == report
+    assert {name: path.read_bytes() for name, path in replay_files.items()} == before
+
+
 def test_replay_reconstructs_only_the_frozen_task_groups_test_part(frozen_group):
     frame, policy = frozen_group
     selected = replay_module.test_part(frame, policy)
