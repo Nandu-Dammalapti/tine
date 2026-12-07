@@ -470,7 +470,8 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
     ``cost_usd``; it may carry anything else, such as the full response. Agreement
     compares answers as the policy's ``answer_compare`` says, unless ``agree`` is
     given. A cheaper
-    model that raises is treated as having no answer and the stage is abandoned. A
+    model that raises or returns a non-mapping result is treated as having no answer
+    and the stage is abandoned. A
     frontier failure is raised to the caller: there is nothing left to fall back to.
 
     A stage whose check is neither ``agreement`` nor ``none`` is decided by
@@ -501,6 +502,8 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
             return seen[model]
         try:
             result = call(model)
+            if not isinstance(result, Mapping):
+                raise TypeError("A model call must return a result mapping")
         except Exception as error:  # a cheaper model's failure must not fail the request
             calls.append(_failed_call(model, error))
             seen[model] = None
@@ -651,6 +654,8 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
         calling.append(model)
         try:
             result = await call(model)
+            if not isinstance(result, Mapping):
+                raise TypeError("A model call must return a result mapping")
         except Exception as error:
             calling.remove(model)
             calls.append(_failed_call(model, error))

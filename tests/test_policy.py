@@ -88,6 +88,42 @@ def test_run_policy_escalates_on_disagreement_and_on_a_failed_cheap_call():
     assert "status" not in outcome["calls"][1]  # no HTTP reply, so no status
 
 
+@pytest.mark.parametrize("malformed", [None, True, ["answer"]])
+def test_malformed_model_result_escalates_to_frontier(malformed):
+    policy = {**POLICY, "stages": [{"models": ["a"], "check": "none"}]}
+    made = []
+
+    def call(model):
+        made.append(model)
+        return malformed if model == "a" else {"answer": "fallback", "cost_usd": 10.0}
+
+    outcome = run_policy(policy, call)
+    assert made == ["a", "big"] and outcome["served_by"] == "big"
+    assert outcome["answer_cost_usd"] == 10.0 and outcome["routing_cost_usd"] is None
+    assert outcome["unknown_cost_calls"] == 1
+    assert outcome["calls"][0] == {"model": "a", "cost_usd": None, "error": "TypeError"}
+
+
+@pytest.mark.parametrize("malformed", [None, True, ["answer"]])
+def test_async_malformed_model_result_preserves_other_calls_and_reuse(malformed):
+    policy = {**POLICY, "stages": [{"models": ["a", "b"], "check": "agreement"},
+                                   {"models": ["b", "c"], "check": "agreement"}]}
+    made = []
+
+    async def call(model):
+        made.append(model)
+        await asyncio.sleep(0)
+        return malformed if model == "a" else {"answer": "A", "cost_usd": 2.0}
+
+    outcome = asyncio.run(run_stages_async(policy, call))
+    assert made == ["a", "b", "c"]
+    assert outcome["accepted"] and outcome["stage"] == 1 and outcome["served_by"] == "b"
+    calls = {entry["model"]: entry for entry in outcome["calls"]}
+    assert len(outcome["calls"]) == 3
+    assert calls["a"] == {"model": "a", "cost_usd": None, "error": "TypeError"}
+    assert calls["b"]["cost_usd"] == calls["c"]["cost_usd"] == 2.0
+
+
 def test_a_failed_call_records_the_http_status_it_was_refused_with():
     request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
 
