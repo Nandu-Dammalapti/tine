@@ -142,6 +142,9 @@ def backup_ledger(source: str | Path, output: str | Path, *, force: bool = False
     to be writable. An existing ``output`` is replaced only with ``force``; without
     it, publication atomically refuses an occupied name, including a dangling
     symlink. The source's SQLite sidecar paths are never valid destinations.
+    A destination with SQLite sidecars is also refused: its journal could replace
+    the copied data on the next read. Do not force-replace a database in use;
+    these path checks do not lock out another process opening the destination.
 
     The ledger file is never changed. When no process has it open, the read-only
     connection leaves an empty ``-wal`` and a ``-shm`` file beside it.
@@ -162,6 +165,15 @@ def backup_ledger(source: str | Path, output: str | Path, *, force: bool = False
     occupied = f"{output} already exists: choose another name, or replace it with --force"
     if not force and (output.exists() or output.is_symlink()):
         raise FileExistsError(occupied)
+
+    def check_destination_sidecars() -> None:
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = output.with_name(output.name + suffix)
+            if sidecar.exists() or sidecar.is_symlink():
+                raise ValueError(f"Backup destination has SQLite support files ({sidecar}); "
+                                 "choose another output path")
+
+    check_destination_sidecars()
     temporary = output.with_name(f".{output.name}.{uuid.uuid4().hex}.tmp")
     try:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +205,9 @@ def backup_ledger(source: str | Path, output: str | Path, *, force: bool = False
                 copy.close()
         finally:
             reader.close()
+        # A destination may have been opened while the source was being copied.
+        # Keep its files intact and discard our staged copy in that case.
+        check_destination_sidecars()
         if force:
             os.replace(temporary, output)
         else:
