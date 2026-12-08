@@ -799,6 +799,70 @@ def test_backup_does_not_replace_a_destination_created_during_publication(tmp_pa
     assert not list(tmp_path.glob(".*.tmp*"))
 
 
+def test_backup_refuses_to_replace_a_destination_with_a_live_wal(tmp_path):
+    source, output = tmp_path / "source.db", tmp_path / "target.db"
+    first, second = Ledger(source), Ledger(output)
+    try:
+        source_id = row(first, model="source-model")
+        target_id = row(second, model="target-model")
+        with pytest.raises(ValueError, match="destination has SQLite support files"):
+            backup_ledger(source, output, force=True)
+        assert first.get("a", source_id)["model"] == "source-model"
+        assert second.get("a", target_id)["model"] == "target-model"
+        assert not list(tmp_path.glob(".*.tmp*"))
+    finally:
+        second.close()
+        first.close()
+    # Closing the writer removes its sidecars; an intentional replacement is
+    # then safe and must expose the source's rows, not the old destination's.
+    backup_ledger(source, output, force=True)
+    restored = Ledger(output)
+    try:
+        assert restored.get("a", source_id)["model"] == "source-model"
+        assert restored.get("a", target_id) is None
+    finally:
+        restored.close()
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_backup_refuses_orphaned_destination_sidecars(tmp_path, suffix):
+    source, output = tmp_path / "source.db", tmp_path / "copy.db"
+    Ledger(source).close()
+    sidecar = output.with_name(output.name + suffix)
+    sidecar.write_bytes(b"previous SQLite support file")
+    with pytest.raises(ValueError, match="destination has SQLite support files"):
+        backup_ledger(source, output)
+    assert not output.exists() and not list(tmp_path.glob(".*.tmp*"))
+    assert sidecar.read_bytes() == b"previous SQLite support file"
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_backup_rechecks_destination_sidecars_before_publication(tmp_path, monkeypatch, force, suffix):
+    import tine.ledger as ledger_module
+
+    source, output = tmp_path / "source.db", tmp_path / "copy.db"
+    Ledger(source).close()
+    if force:
+        output.write_bytes(b"previous backup")
+    sidecar = output.with_name(output.name + suffix)
+    connect = ledger_module.sqlite3.connect
+
+    def create_sidecar_during_backup(database, *args, **kwargs):
+        connection = connect(database, *args, **kwargs)
+        if str(database).endswith(".tmp"):
+            sidecar.write_bytes(b"another writer's SQLite support file")
+        return connection
+
+    monkeypatch.setattr(ledger_module.sqlite3, "connect", create_sidecar_during_backup)
+    with pytest.raises(ValueError, match="destination has SQLite support files"):
+        backup_ledger(source, output, force=force)
+    assert (output.read_bytes() if force else None) == (b"previous backup" if force else None)
+    assert output.exists() is force
+    assert sidecar.read_bytes() == b"another writer's SQLite support file"
+    assert not list(tmp_path.glob(".*.tmp*"))
+
+
 def test_backup_without_force_preserves_a_dangling_destination_symlink(tmp_path):
     path, output = tmp_path / "ledger.sqlite3", tmp_path / "copy.sqlite3"
     Ledger(path).close()
