@@ -234,6 +234,7 @@ def certify_chain(chains, choose, certify, frontier_index: int, *, epsilon: floa
     """Pick a chain whose degradation rate is certified <= epsilon with confidence 1 - delta.
 
     ``choose`` and ``certify`` are (outcomes, costs, passes) on disjoint tasks.
+    Both require explicit Boolean check results; None is not a perfect check.
     Chains are ordered on ``choose`` from lowest to highest degradation (ties: more
     savings first) and tested on ``certify`` in that fixed order with a one-sided
     Clopper-Pearson bound, stopping at the first failure. Among the chains that
@@ -270,13 +271,17 @@ def certify_policies(chains, variants, frontier_index: int, *, epsilon: float, d
     (outcomes, costs, passes, eligible) on disjoint tasks: the same tasks in every
     variant, with that variant's check results and gate decisions. Nothing in a
     variant may be fitted on these tasks. Returns (chain, label, bound) or
-    ([], None, None).
+    ([], None, None). Check matrices must be supplied explicitly: the perfect-check
+    simulation used by ``chain_metrics`` when passes is None cannot certify a policy.
     """
     epsilon = _probability(epsilon, "epsilon")
     delta = _probability(delta, "delta", open_interval=True)
     variants = list(variants)
     if not variants:
         raise ValueError("Require at least one policy variant")
+    for _, choose, certify in variants:
+        if choose[2] is None or certify[2] is None:
+            raise ValueError("Certification requires explicit check results for both choose and certify tasks")
     scored = [(chain, index, chain_metrics(chain, *choose[:2], frontier_index, passes=choose[2],
                                            eligible=choose[3]))
               for chain in chains for index, (_, choose, _) in enumerate(variants)]
