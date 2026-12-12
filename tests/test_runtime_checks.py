@@ -97,3 +97,70 @@ def test_valid_approval_with_braces_in_its_reason_is_usable():
     outcome = check_reply(verdict_text=text, threshold=0.8)
     assert outcome["accepted"] is True
     assert outcome["checks"][0]["cost_usd"] == 0.03
+
+
+@pytest.mark.parametrize("reply", [
+    '{"passed":false,"passed":true,"cost_usd":0.02}',
+    '{"passed":true,"passed":false,"cost_usd":0.02}',
+    '{"passed":true,"cost_usd":0.02,"cost_usd":0}',
+    '{"passed":true,"cost_usd":0.02,"details":{"passed":false,"passed":true}}',
+])
+@pytest.mark.parametrize("earlier_step", [False, True])
+def test_duplicate_webhook_fields_reject_and_preserve_earlier_spending(reply, earlier_step):
+    from tine.policy import run_stages_async
+
+    async def scenario():
+        requests = []
+
+        def webhook(request):
+            requests.append(request.url.path)
+            if request.url.path == "/first":
+                return httpx.Response(200, json={"passed": True, "cost_usd": 0.03})
+            if request.url.path == "/ambiguous":
+                return httpx.Response(200, content=reply)
+            pytest.fail("Steps after an ambiguous reply must not run")
+
+        paths = (["first"] if earlier_step else []) + ["ambiguous", "later"]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(webhook)) as upstream:
+            checks = build_checks(
+                {"tests": [{"type": "webhook", "url": f"https://checks.example/{path}"} for path in paths]},
+                upstream=upstream, tenant="tenant", provider="openai", body={"messages": []},
+                anthropic_url="", anthropic_key="", cost_of=lambda *args: None,
+            )
+            policy = {"version": 1, "frontier": "frontier",
+                      "guarantee": {"certified": True, "epsilon": 0.04, "delta": 0.05, "bound": 0.03},
+                      "stages": [{"models": ["cheap"], "check": "tests"}]}
+
+            async def candidate(model):
+                return {"model": model, "payload": {}, "cost_usd": 0.01}
+
+            outcome = await run_stages_async(policy, candidate, checks=checks)
+        assert outcome["accepted"] is False  # caller must use the frontier
+        assert outcome["calls"] == [{"model": "cheap", "cost_usd": 0.01, "error": None}]
+        check = outcome["checks"][0]
+        assert check["cost_usd"] is None and check["error"] == "webhook ValueError"
+        assert check.get("known_cost_usd", 0) == (0.03 if earlier_step else 0)
+        assert check["steps"][-1] == {"type": "webhook", "passed": False,
+                                      "cost_usd": None, "error": "webhook ValueError"}
+        assert requests == (["/first"] if earlier_step else []) + ["/ambiguous"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("passed", [False, True])
+def test_unambiguous_webhook_fields_keep_verdict_and_cost(passed):
+    async def scenario():
+        # The same key in separate objects is unambiguous.
+        reply = {"passed": passed, "cost_usd": 0.02, "details": [{"id": 1}, {"id": 2}]}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, json=reply))) as upstream:
+            checks = build_checks(
+                {"tests": [{"type": "webhook", "url": "https://checks.example/tests"}]},
+                upstream=upstream, tenant="tenant", provider="openai", body={"messages": []},
+                anthropic_url="", anthropic_key="", cost_of=lambda *args: None,
+            )
+            result = await checks["tests"]({"model": "cheap", "payload": {}})
+        assert result["passed"] is passed and result["cost_usd"] == 0.02
+        assert "error" not in result
+
+    asyncio.run(scenario())
