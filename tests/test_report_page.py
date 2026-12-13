@@ -18,6 +18,48 @@ spec = importlib.util.spec_from_file_location(
 cli = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cli)
 
+@pytest.mark.parametrize("source", ["ledger", "report-json", "policy"])
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+def test_report_output_cannot_replace_an_input(tmp_path, source, alias):
+    ledger_path = tmp_path / "ledger.sqlite3"
+    ledger = Ledger(ledger_path)
+    ledger.record(tenant="acme", provider="openai", model="big", request_body={"q": "fixture"})
+    ledger.close()
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps({"ledger_report": {"tenant": "acme"}}))
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(json.dumps({"version": 1, "tenant": "acme", "frontier": "big", "stages": []}))
+    inputs = {"ledger": ledger_path, "report-json": report_path, "policy": policy_path}
+    before = {name: path.read_bytes() for name, path in inputs.items()}
+    output = inputs[source]
+    if alias != "same":
+        output = tmp_path / "report.html"
+        if alias == "symlink":
+            output.symlink_to(inputs[source])
+        else:
+            output.hardlink_to(inputs[source])
+    arguments = ["--tenant", "acme", "--output", str(output)]
+    if source == "policy":
+        arguments += ["--report-json", str(report_path), "--policy", str(policy_path)]
+    else:
+        arguments += [f"--{source}", str(inputs[source])]
+    with pytest.raises(SystemExit, match="Output must not overwrite"):
+        cli.main(arguments)
+    assert {name: path.read_bytes() for name, path in inputs.items()} == before
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_report_output_protects_sqlite_sidecars_before_reading_ledger(tmp_path, monkeypatch, suffix):
+    ledger_path = tmp_path / "ledger.sqlite3"
+    sidecar = tmp_path / f"ledger.sqlite3{suffix}"
+    sidecar.write_bytes(b"existing SQLite support file")
+    # Do not open deliberately fake SQLite files. Refusal must precede reading.
+    monkeypatch.setattr(cli, "build", lambda **kwargs: "<html>fixture</html>")
+    with pytest.raises(SystemExit, match="Output must not overwrite"):
+        cli.main(["--ledger", str(ledger_path), "--tenant", "acme", "--output", str(sidecar)])
+    assert sidecar.read_bytes() == b"existing SQLite support file"
+
+
 HOSTILE = '<script>alert("x")</script><img src=x onerror=1>\'&'
 POLICY = {
     "version": 1, "tenant": "acme", "task_type": "quiz", "frontier": "big",
