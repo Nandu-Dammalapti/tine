@@ -21,6 +21,7 @@ import hashlib
 import json
 import math
 import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -469,7 +470,8 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
     ``cost_usd``; it may carry anything else, such as the full response. Agreement
     compares answers as the policy's ``answer_compare`` says, unless ``agree`` is
     given. A cheaper
-    model that raises is treated as having no answer and the stage is abandoned. A
+    model that raises or returns a non-mapping result is treated as having no answer
+    and the stage is abandoned. A
     frontier failure is raised to the caller: there is nothing left to fall back to.
 
     A stage whose check is neither ``agreement`` nor ``none`` is decided by
@@ -500,6 +502,8 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
             return seen[model]
         try:
             result = call(model)
+            if not isinstance(result, Mapping):
+                raise TypeError("A model call must return a result mapping")
         except Exception as error:  # a cheaper model's failure must not fail the request
             calls.append(_failed_call(model, error))
             seen[model] = None
@@ -579,6 +583,11 @@ def _check_run(name: str, model: str, verdict: dict) -> dict:
     failed closed may say why (``error``, and ``status`` for an HTTP reply). A check
     that says why it did not pass (a short ``reason`` such as ``request_too_long``)
     keeps that reason."""
+    if not isinstance(verdict, Mapping):
+        # A callback with a missing return, or a bare approval instead of a
+        # verdict, must reject its stage without interrupting fallback.
+        return {"check": name, "model": model, "passed": False, "cost_usd": None,
+                "error": "InvalidCheckVerdict"}
     run = {"check": name, "model": model, "passed": verdict.get("passed") is True,
            "cost_usd": known_cost(verdict.get("cost_usd")),
            "error": verdict["error"] if isinstance(verdict.get("error"), str) and verdict["error"] else None,
@@ -645,6 +654,8 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
         calling.append(model)
         try:
             result = await call(model)
+            if not isinstance(result, Mapping):
+                raise TypeError("A model call must return a result mapping")
         except Exception as error:
             calling.remove(model)
             calls.append(_failed_call(model, error))
