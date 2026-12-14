@@ -239,6 +239,57 @@ For code, the outcomes come from running each patch against the repository's tes
 and the checks from `scripts/judge_patches.py checks` ([JUDGE.md](JUDGE.md)); freeze
 with `--single-check` naming the check the proxy will run.
 
+## Replaying recorded answers
+
+`scripts/shadow_replay.py` runs an agreement policy through the proxy with recorded
+answers and a local stand-in provider. It makes no model calls. From the repository
+root, use the original frozen group to select held-out tasks:
+
+```bash
+python scripts/shadow_replay.py --outcomes OUTCOMES.jsonl --answers ANSWERS.csv \
+  --policy POLICY.json --prices PRICES.json --group-outcomes GROUP.jsonl \
+  --output RUNS/replay.json
+```
+
+`OUTCOMES.jsonl` holds the individual models' recorded outcomes. `GROUP.jsonl` is
+the original outcome table used to freeze the policy, which may contain agreement
+pairs rather than individual models. The replay selects the intersection of the
+supplied tasks and the frozen test split. Without `--group-outcomes`, it replays
+every supplied task; that selection is not automatically held out. `--limit` takes
+the first tasks in sorted task-ID order after this selection, not a random sample.
+
+The default mode is `shadow`; add `--mode route` to exercise routing and read its
+costs from the ledger. Both use local recorded replies. Costs use the recorded
+token counts and the supplied per-million input/output prices for each model,
+for example `{"MODEL": {"input_per_million": 1.0, "output_per_million": 2.0}}`.
+They are replay costs under those prices, not a reconstruction of a provider bill.
+
+Prepare the evidence before running:
+
+- Outcomes must have known success labels and belong to one source tenant. Every
+  selected task needs an outcome, known input/output token counts, and an answer
+  for the frontier and every model in the policy, even if routing never calls it.
+  Supply prices for each of those models too.
+- The answer CSV needs unique `task_id,model` rows and an `answer` column. A recorded
+  empty answer is allowed; an absent row is missing evidence. An optional `tenant`
+  column must be nonempty and match the source outcomes on every row. When source
+  and deployment tenants differ, the policy must record `provenance.outcomes_tenant`.
+- To recover the held-out split, the original group must match the frozen source
+  tenant, task type, complete-task count and task-ID hash. Missing or newly
+  incomplete tasks can change the split and are rejected. The hash verifies task
+  membership, not the contents of prompts, answers or grades; keep the original
+  evidence unchanged. A policy without the required provenance cannot recover this
+  split through the tool.
+
+If replay reports missing evidence, restore the matching recorded run rather than
+inventing labels, answers or token counts. If it cannot recover the frozen task set,
+use the original group file; removing `--group-outcomes` changes what is evaluated
+and does not repair the held-out comparison.
+
+Choose a separate output file. Replay refuses to overwrite any supplied outcomes,
+group outcomes, answers, policy or prices file, including symbolic and hard-link
+aliases. To turn the saved JSON into HTML, follow [REPORT.md](REPORT.md#usage).
+
 ## Running
 
 ```python

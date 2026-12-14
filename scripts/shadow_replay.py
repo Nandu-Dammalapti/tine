@@ -8,7 +8,8 @@ shadow mode, and the shadow report is read back from its own endpoint. Because t
 grades are known, the script also says how often the policy's accepted answers were
 right, which a live shadow report cannot know.
 
-By default it replays the tasks of the policy's own held-out test part, so the
+With ``--group-outcomes`` it selects the policy's held-out test tasks from the
+supplied outcomes; without it, every supplied task is replayed. A held-out replay's
 projected savings can be set beside the estimate stored in the policy file. The two
 differ slightly by design: the stored estimate charges a model once per stage it
 appears in, and a live run calls it once per request.
