@@ -257,6 +257,8 @@ pairs rather than individual models. The replay selects the intersection of the
 supplied tasks and the frozen test split. Without `--group-outcomes`, it replays
 every supplied task; that selection is not automatically held out. `--limit` takes
 the first tasks in sorted task-ID order after this selection, not a random sample.
+The limit must be a positive integer; omit it to replay all selected tasks. Zero
+and negative limits are rejected before the input files are read.
 
 The default mode is `shadow`; add `--mode route` to exercise routing and read its
 costs from the ledger. Both use local recorded replies. Costs use the recorded

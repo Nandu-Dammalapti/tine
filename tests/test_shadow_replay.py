@@ -56,6 +56,40 @@ def replay_files(frozen_group, tmp_path):
     return paths
 
 
+@pytest.mark.parametrize("limit", ["0", "-1"])
+def test_replay_cli_rejects_nonpositive_limits_before_reading_inputs(limit, tmp_path, capsys):
+    output = tmp_path / "report.json"
+    output.write_text("previous report")
+    arguments = [part for name in ("outcomes", "answers", "policy", "prices")
+                 for part in (f"--{name}", str(tmp_path / f"missing-{name}"))]
+    with pytest.raises(SystemExit) as error:
+        replay_module.main([*arguments, "--limit", limit, "--output", str(output)])
+    assert error.value.code == 2
+    assert "--limit must be a positive integer" in capsys.readouterr().err
+    assert output.read_text() == "previous report"
+
+
+@pytest.mark.parametrize("limit", [None, 1, 1000])
+def test_replay_cli_limits_only_the_selected_held_out_tasks(limit, replay_files, monkeypatch, capsys):
+    selected = []
+
+    async def replay(outcomes, answers, policy, prices, task_ids, mode):
+        selected.extend(task_ids)
+        return {"requests": len(task_ids)}
+
+    monkeypatch.setattr(replay_module, "replay", replay)
+    group = replay_module.read_outcomes(replay_files["group-outcomes"])
+    policy = json.loads(replay_files["policy"].read_text())
+    held_out = sorted(replay_module.test_part(group, policy))
+    assert len(held_out) > 1
+    arguments = [part for name, path in replay_files.items() for part in (f"--{name}", str(path))]
+    if limit is not None:
+        arguments += ["--limit", str(limit)]
+    replay_module.main(arguments)
+    assert selected == held_out[:limit]
+    assert json.loads(capsys.readouterr().out)["requests"] == len(selected)
+
+
 @pytest.mark.parametrize("source", ["outcomes", "group-outcomes", "answers", "policy", "prices"])
 @pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
 def test_replay_output_cannot_replace_recorded_evidence(replay_files, tmp_path, source, alias):
