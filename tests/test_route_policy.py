@@ -371,6 +371,26 @@ TWO_TENANTS = {"token-a": "a", "token-b": "b"}
 BOTH_CODE = {"a": {"openai": CODE}, "b": {"openai": {**CODE, "tenant": "b"}}}
 
 
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, "8000", None, float("nan"), float("inf")])
+@pytest.mark.parametrize("tenant_scoped", [False, True])
+def test_invalid_judge_token_limits_fail_configuration_validation(limit, tenant_scoped):
+    checks = {"tests+judge": [{"type": "judge", "model": "judge-model", "max_tokens": limit}]}
+    settings = {"tenant_checks": {"a": checks}} if tenant_scoped else {"checks": checks}
+    with pytest.raises(ValueError, match="max_tokens must be a positive integer"):
+        config(**settings).validate()
+
+
+@pytest.mark.parametrize("settings,expected", [({}, 8000), ({"max_tokens": 1}, 1),
+                                               ({"max_tokens": 4096}, 4096)])
+def test_judge_token_limit_default_and_override_reach_provider(settings, expected):
+    checks = {"tests+judge": [{"type": "judge", "model": "judge-model", **settings}]}
+    asked = []
+    response, row = ask(config(route_policies={"a": {"openai": CODE}}, checks=checks),
+                        world({"coder": "patch"}, [], judge_requests=asked))
+    assert response.status_code == 200 and row["model"] == "coder"
+    assert len(asked) == 1 and asked[0]["max_tokens"] == expected
+
+
 def tenant_webhook(name):
     return {"tests+judge": [{"type": "webhook", "url": f"https://ci.{name}.example/check",
                              "bearer_env": f"CI_TOKEN_{name.upper()}"}]}
