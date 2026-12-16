@@ -50,7 +50,8 @@ def test_roundtrip_preserves_recorded_costs_and_measurements(tmp_path, suffix):
     np.testing.assert_array_equal(loaded.input_tokens, frame.input_tokens)
 
 
-@pytest.mark.parametrize("text", ["NA", "N/A", "null", "NULL", "NaN", "None", "001", "123", "true", 'Explain "λ",\nthen return 1'])
+@pytest.mark.parametrize("text", ["NA", "N/A", "null", "NULL", "NaN", "None", "001", "123", "true",
+                                  'Explain "λ",\nthen return 1', "first\r\nsecond", "first\rsecond"])
 def test_csv_roundtrip_preserves_text_fields(tmp_path, text):
     frame = synthetic_fixture(1).iloc[[0]].copy()
     text_columns = ["tenant", "task_id", "prompt", "task_type", "model"]
