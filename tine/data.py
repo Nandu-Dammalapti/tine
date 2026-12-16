@@ -162,7 +162,9 @@ def read_outcomes(path: str | Path, *, require_known: bool = False) -> pd.DataFr
     """Read a canonical CSV, JSONL, or JSON array, then validate it."""
     path = Path(path)
     if path.suffix.lower() == ".csv":
-        source = StringIO(path.read_text(encoding="utf-8-sig"))
+        # Keep one snapshot for both pandas passes. Universal newline translation
+        # would also rewrite quoted prompts and IDs, changing their identity.
+        source = StringIO(path.read_bytes().decode("utf-8-sig"), newline="")
         _validate_csv_structure(source)
         frame = pd.read_csv(source, dtype=dict.fromkeys(_TEXT_COLUMNS, str))
         # Preserve literal text while retaining the usual missing-value and

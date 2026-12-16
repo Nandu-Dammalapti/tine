@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tine.data import synthetic_fixture
+from tine.data import read_outcomes, synthetic_fixture
 from tine.pipeline import complete_tasks, embedding_fingerprint, load_embeddings, preflight, prompt_hash, run_experiment, split_tasks
 
 
@@ -35,6 +35,19 @@ def test_duplicate_tasks_cannot_inflate_calibration_sample_size():
     assert len(tasks) == 30
     assert len(excluded) == 1
     assert excluded[0]["reason"] == "duplicate_prompt"
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r"])
+def test_csv_import_keeps_distinct_multiline_prompts_for_evaluation(tmp_path, separator):
+    # The record separators are independent of the line endings inside quotes.
+    path = tmp_path / "outcomes.csv"
+    records = ["tenant,task_id,prompt,task_type,model,success,cost_usd",
+               'a,one,"first\nsecond",coding,frontier,1,0.1',
+               'a,two,"first\r\nsecond",coding,frontier,0,0.2']
+    path.write_bytes((separator.join(records) + separator).encode("utf-8-sig"))
+    _, tasks, excluded = complete_tasks(read_outcomes(path), "frontier")
+    assert excluded == []
+    assert dict(zip(tasks.task_id, tasks.prompt, strict=True)) == {"one": "first\nsecond", "two": "first\r\nsecond"}
 
 
 def test_embeddings_are_bound_to_prompts_and_no_pickle(tmp_path):
