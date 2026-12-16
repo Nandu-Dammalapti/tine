@@ -366,6 +366,18 @@ and not read by the runner.
 
 ### Comparing answers
 
+When calling the Python runners directly, you can pass `agree=compare` to compare
+the stage's answers locally. The function receives a list of answers in model
+order. Only the Boolean `True` approves the stage. Return `False` to escalate.
+`run_stages_async` also accepts an awaitable that resolves to a Boolean.
+`run_policy` requires a synchronous result.
+
+If the comparison raises an exception or returns an invalid value such as
+`{"passed": false}`, the runner rejects that stage and records the error in
+`checks`. The local comparison costs zero and the completed model calls retain
+their costs. Use a named check for work that incurs a separate charge. The
+comparison must match the rule used when the policy was certified.
+
 By default two answers agree when they are equal after collapsing whitespace. The
 words `None`, `[None]` and `null` count as no answer, as they did when agreement was
 measured (`scripts/agreement_pairs.py`).

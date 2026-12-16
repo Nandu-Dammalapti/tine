@@ -124,6 +124,78 @@ def test_async_malformed_model_result_preserves_other_calls_and_reuse(malformed)
     assert calls["b"]["cost_usd"] == calls["c"]["cost_usd"] == 2.0
 
 
+@pytest.mark.parametrize("verdict", [{"passed": False}, "false", 1, None, ValueError("bad answer")])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_broken_agreement_cannot_approve_or_interrupt_fallback(verdict, asynchronous):
+    policy = {**POLICY, "stages": POLICY["stages"][:1]}
+    call, made = caller({"a": "1", "b": "2", "big": "3"}, {"a": 1.0, "b": 2.0, "big": 10.0})
+
+    def compare(answers):
+        if isinstance(verdict, Exception):
+            raise verdict
+        return verdict
+
+    if asynchronous:
+        async def async_call(model):
+            return call(model)
+
+        outcome = asyncio.run(run_stages_async(policy, async_call, agree=compare))
+        assert not outcome["accepted"] and outcome["served_by"] is None
+        assert made == ["a", "b"]
+    else:
+        outcome = run_policy(policy, call, agree=compare)
+        assert made == ["a", "b", "big"] and outcome["served_by"] == "big"
+        assert outcome["routing_cost_usd"] == 3.0 and outcome["unknown_cost_calls"] == 0
+    assert [entry["cost_usd"] for entry in outcome["calls"][:2]] == [1.0, 2.0]
+    failure, = outcome["checks"]
+    assert failure["check"] == "agreement" and failure["passed"] is False
+    assert failure["error"] == ("ValueError" if isinstance(verdict, Exception) else "InvalidAgreementVerdict")
+    assert failure["cost_usd"] == 0.0
+
+
+def test_async_agreement_awaits_each_decision_and_reuses_a_second_opinion():
+    policy = {**POLICY, "stages": [{"models": ["a", "b"], "check": "agreement"},
+                                   {"models": ["b", "c"], "check": "agreement"}]}
+    call, made = caller({"a": "1", "b": "2", "c": "2"})
+    compared = []
+
+    async def async_call(model):
+        return call(model)
+
+    async def compare(answers):
+        await asyncio.sleep(0)
+        compared.append(answers)
+        return answers[0] == answers[1]
+
+    outcome = asyncio.run(run_stages_async(policy, async_call, agree=compare))
+    assert compared == [["1", "2"], ["2", "2"]]
+    assert made == ["a", "b", "c"] and outcome["served_by"] == "b" and outcome["stage"] == 1
+    assert outcome["checks"] == []
+
+
+def test_sync_runner_rejects_async_agreement_without_leaking_a_coroutine():
+    async def compare(answers):
+        return True
+
+    call, made = caller({"a": "1", "b": "2", "c": "3"})
+    outcome = run_policy(POLICY, call, agree=compare)
+    assert made == ["a", "b", "c"] and outcome["served_by"] == "c"
+    assert outcome["checks"][0]["error"] == "InvalidAgreementVerdict"
+
+
+def test_async_agreement_cancellation_propagates_with_completed_calls():
+    async def compare(answers):
+        raise asyncio.CancelledError("stopped")
+
+    async def call(model):
+        return {"answer": "1", "cost_usd": 0.5}
+
+    audit = {}
+    with pytest.raises(asyncio.CancelledError, match="stopped"):
+        asyncio.run(run_stages_async(POLICY, call, agree=compare, audit=audit))
+    assert [(entry["model"], entry["cost_usd"]) for entry in audit["calls"]] == [("a", 0.5), ("b", 0.5)]
+
+
 def test_a_failed_call_records_the_http_status_it_was_refused_with():
     request = httpx.Request("POST", "https://provider.example/v1/chat/completions")
 
