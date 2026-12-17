@@ -65,6 +65,17 @@ def _finite_number(value: Any) -> bool:
         return False
 
 
+class _DuplicateConfigKey(ValueError):
+    """The repeated key itself can be a tenant token. Never include it in an error."""
+
+
+def _config_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise _DuplicateConfigKey()
+    return result
+
+
 def _json_file(variable: str) -> tuple[Any, bytes | None]:
     """The JSON file an environment variable names, and its bytes; ``({}, None)`` when
     the variable is unset. An error names the variable and the path."""
@@ -73,7 +84,9 @@ def _json_file(variable: str) -> tuple[Any, bytes | None]:
         return {}, None
     try:
         raw = Path(path).read_bytes()
-        return json.loads(raw.decode("utf-8")), raw
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=_config_object), raw
+    except _DuplicateConfigKey:
+        raise ValueError(f"{variable}={path} contains a duplicate JSON key") from None
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"{variable}={path} could not be loaded as JSON: {type(error).__name__}: {error}") from None
 
@@ -85,7 +98,9 @@ def _env_json(variable: str) -> Any:
     if not raw:
         return {}
     try:
-        return json.loads(raw)
+        return json.loads(raw, object_pairs_hook=_config_object)
+    except _DuplicateConfigKey:
+        raise ValueError(f"{variable} contains a duplicate JSON key") from None
     except (ValueError, RecursionError) as error:
         detail = (f"{error.msg} at character {error.pos}" if isinstance(error, json.JSONDecodeError)
                   else type(error).__name__)

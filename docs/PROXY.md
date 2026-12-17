@@ -35,6 +35,13 @@ example `TINE_MODEL_PRICES is not valid JSON (...)` or `TINE_TIMEOUT_SECONDS mus
 unit or other text`; the value itself is never printed. A number, a JSON value or a switch set to
 nothing means its default. An empty `TINE_LEDGER_PATH` or base URL is refused.
 
+Every JSON object in a proxy setting, policy file or check file must have unique
+keys. For example, assigning the same token twice in `TINE_TENANT_KEYS` stops
+startup. Different tokens can still map to the same tenant. If you see
+`duplicate JSON key`, check the named setting or file for repeated keys within
+one object, including nested objects. The error omits the key and its values
+because the key itself can be a credential.
+
 On SIGTERM or Ctrl-C the proxy lets requests in flight finish for 20 seconds, then cuts what is still
 open, streams included, and closes the ledger. `--shutdown-seconds N` changes the 20. Measured with a
 stand-in stream that never ends: the process was gone 20.1 seconds after the signal, with the ledger
