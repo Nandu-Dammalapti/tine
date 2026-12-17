@@ -221,6 +221,34 @@ def test_recorded_answer_csv_rejects_ambiguous_evidence(tmp_path, contents, mess
         replay_module.read_answers(path)
 
 
+def test_replay_reads_long_quoted_answers_and_restores_csv_limit(tmp_path):
+    path = tmp_path / "answers.csv"
+    previous_limit = csv.field_size_limit()
+    answer = 'λ, "quoted"\r\n' * 12000 + "last line"
+    with path.open("w", newline="", encoding="utf-8-sig") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("tenant", "task_id", "model", "answer"))
+        writer.writerow(("acme", "001", "big", answer))
+        writer.writerow(("acme", "002", "big", ""))
+    assert replay_module.read_answers(path, tenant="acme") == {("001", "big"): answer, ("002", "big"): ""}
+    assert csv.field_size_limit() == previous_limit
+
+
+@pytest.mark.parametrize("bad_row, message", [
+    ("acme,001,big,again", "Duplicate recorded answer"),
+    ("other,002,big,B", "outcomes' tenant"),
+    ('acme,002,big,"unfinished', "Malformed CSV"),
+    ("acme,002,big", "fields; expected"),
+])
+def test_replay_restores_field_limit_after_invalid_evidence(tmp_path, bad_row, message):
+    path = tmp_path / "answers.csv"
+    previous_limit = csv.field_size_limit()
+    path.write_text("tenant,task_id,model,answer\nacme,001,big," + "a" * 150000 + "\n" + bad_row + "\n")
+    with pytest.raises(ValueError, match=message):
+        replay_module.read_answers(path, tenant="acme")
+    assert csv.field_size_limit() == previous_limit
+
+
 def test_recorded_answer_csv_preserves_literal_text_and_empty_answers(tmp_path):
     path = tmp_path / "answers.csv"
     with path.open("w", newline="", encoding="utf-8-sig") as stream:
