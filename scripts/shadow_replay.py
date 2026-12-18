@@ -50,7 +50,7 @@ from tine.data import _validate_csv_structure, read_outcomes, validate_outcomes 
 from tine.ledger import Ledger  # noqa: E402
 from tine.pipeline import complete_tasks  # noqa: E402
 from tine.policy import validate_policy  # noqa: E402
-from tine.proxy import ProxyConfig, create_app  # noqa: E402
+from tine.proxy import ProxyConfig, _cost, _usage, create_app  # noqa: E402
 from tine.shadow import WHOLE_REPLY_PATTERN  # noqa: E402
 
 
@@ -101,6 +101,12 @@ def read_answers(path: Path, *, tenant: str | None = None) -> dict:
     return answers
 
 
+def _recorded_usage(row) -> dict:
+    """OpenAI-style usage for both the stand-in reply and the frontier baseline."""
+    return {"prompt_tokens": int(row.input_tokens), "completion_tokens": int(row.output_tokens),
+            "prompt_tokens_details": {"cached_tokens": int(row.cached_tokens)}}
+
+
 async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: list[str],
                  mode: str = "shadow") -> dict:
     outcomes = validate_outcomes(outcomes, require_known=True)
@@ -120,6 +126,15 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
         raise ValueError("Replay task IDs must be a nonempty unique selection")
     models = {frontier, *(model for stage in policy["stages"] for model in stage["models"])}
     outcomes = outcomes.loc[outcomes.task_id.isin(task_ids) & outcomes.model.isin(models)]
+    # Recordings without a cache breakdown retain the ordinary input rate.
+    outcomes = outcomes.fillna({"cached_tokens": 0})
+    cached_models = set(outcomes.loc[outcomes.cached_tokens > 0, "model"])
+    for model in sorted(models):
+        rates = prices.get(model) if isinstance(prices, dict) else None
+        if not isinstance(rates, dict) or not {"input_per_million", "output_per_million"} <= rates.keys():
+            raise ValueError(f"Missing replay prices for model {model!r}")
+        if model in cached_models and "cached_input_per_million" not in rates:
+            raise ValueError(f"Missing cached_input_per_million for model {model!r}")
     rows = {(row.task_id, row.model): row for row in outcomes.itertuples()}
     for task_id in task_ids:
         for model in sorted(models):
@@ -128,8 +143,6 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
                 raise ValueError(f"Missing recorded outcome for {key}")
             if key not in answers or not isinstance(answers[key], str):
                 raise ValueError(f"Missing recorded answer text for {key}")
-            if model not in prices:
-                raise ValueError(f"Missing replay prices for model {model!r}")
     if outcomes[["input_tokens", "output_tokens"]].isna().any().any():
         raise ValueError("Replay requires known input_tokens and output_tokens")
     prompts = {row.prompt: row.task_id for row in outcomes.drop_duplicates("task_id").itertuples()}
@@ -143,7 +156,7 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
         answer = answers[(task_id, body["model"])]
         return httpx.Response(200, json={
             "choices": [{"message": {"content": answer}}],
-            "usage": {"prompt_tokens": int(row.input_tokens), "completion_tokens": int(row.output_tokens)}})
+            "usage": _recorded_usage(row)})
 
     config = ProxyConfig(
         tenant_keys={"replay-token": tenant}, openai_api_key="replay", openai_frontier_model=frontier,
@@ -167,7 +180,7 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
                 request_tasks[response.headers["x-tine-request-id"]] = task_id
             report = (await client.get("/v1/shadow", headers=headers)).json() if mode == "shadow" else None
     if mode == "route":
-        return route_summary(ledger, tenant, request_tasks, rows, frontier, prices, policy)
+        return route_summary(ledger, tenant, request_tasks, rows, frontier, config, policy)
     # What a live deployment cannot see: whether each path's answer was right.
     served = {row["request_id"]: row for row in ledger._db.execute("SELECT request_id, accepted, served_by FROM shadow_runs")}
     policy_right = frontier_right = lost = 0
@@ -185,17 +198,19 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
             "policy_estimate": policy.get("estimate")}
 
 
-def route_summary(ledger, tenant, request_tasks, rows, frontier, prices, policy) -> dict:
-    """What live routing did, from the ledger, against the frontier's recorded cost."""
-    rates = prices[frontier]
+def route_summary(ledger, tenant, request_tasks, rows, frontier, config, policy) -> dict:
+    """Compare routed spend with the frontier's recorded usage at the same replay rates."""
     spent = baseline = 0.0
     right = frontier_right = lost = routed = 0
     for request_id, task_id in request_tasks.items():
         entry = ledger.get(tenant, request_id)
         front = rows[(task_id, frontier)]
+        tokens = _usage("openai", {"usage": _recorded_usage(front)})
+        frontier_cost = _cost(config, "openai", frontier, tokens)
+        if frontier_cost is None or entry["cost_usd"] is None or entry["routing_cost_usd"] is None:
+            raise ValueError(f"Cannot price all replay calls for task {task_id!r}")
         spent += entry["cost_usd"] + entry["routing_cost_usd"]
-        baseline += (front.input_tokens * rates["input_per_million"]
-                     + front.output_tokens * rates["output_per_million"]) / 1e6
+        baseline += frontier_cost
         mine = bool(rows[(task_id, entry["model"])].success)
         routed += entry["model"] != frontier
         right += mine
@@ -216,7 +231,8 @@ def main(argv=None) -> None:
     parser.add_argument("--answers", type=Path, required=True, help="CSV (task_id, model, answer)")
     parser.add_argument("--policy", type=Path, required=True)
     parser.add_argument("--prices", type=Path, required=True,
-                        help="JSON: model -> {input_per_million, output_per_million}")
+                        help="JSON rates per model: input_per_million, output_per_million, and "
+                             "cached_input_per_million for recorded cache hits")
     parser.add_argument("--group-outcomes", type=Path,
                         help="the outcomes the policy was frozen from; replays only its test part")
     parser.add_argument("--mode", choices=("shadow", "route"), default="shadow")

@@ -182,6 +182,61 @@ def test_replay_rejects_incomplete_or_ambiguous_evidence_before_starting(evidenc
         asyncio.run(replay_module.replay(frame, answers, policy, PRICES, tasks, mode=mode))
 
 
+@pytest.mark.parametrize("mode", ["shadow", "route"])
+@pytest.mark.parametrize("escalate", [False, True])
+def test_replay_prices_cached_input_for_each_attempt_and_frontier(evidence, mode, escalate):
+    frame, answers = evidence
+    frame["input_tokens"] = 1_000_000
+    frame["output_tokens"] = 100_000
+    frame["cached_tokens"] = frame.model.map({"big": 500_000, "a": 1_000_000, "b": None})
+    prices = {**PRICES, "big": {**PRICES["big"], "cached_input_per_million": 2.0},
+              "a": {**PRICES["a"], "cached_input_per_million": 0.1}}
+    if escalate:
+        answers[("t", "b")] = "B"
+    result = asyncio.run(replay_module.replay(frame, answers, POLICY, prices, ["t"], mode=mode))
+    # Frontier: $5 ordinary + $1 cached + $1 output. Pair: $0.20 for a, $1.10 for b.
+    expected = 1.30 + (7.0 if escalate else 0.0)
+    if mode == "shadow":
+        report = result["shadow_report"]
+        assert report["projected_policy_cost_usd"] == pytest.approx(expected)
+        assert report["projected_savings_fraction"] == pytest.approx(1 - expected / 7)
+    else:
+        report = result["ledger"]
+        assert report["cost_usd"] == pytest.approx(expected)
+        assert report["savings_fraction"] == pytest.approx(1 - expected / 7)
+    assert report["frontier_cost_usd"] == pytest.approx(7.0)
+
+
+@pytest.mark.parametrize("mode", ["shadow", "route"])
+@pytest.mark.parametrize("model", ["big", "a"])
+def test_replay_requires_a_price_for_recorded_cache_hits(evidence, monkeypatch, mode, model):
+    frame, answers = evidence
+    frame["cached_tokens"] = (frame.model == model).astype(int)
+    monkeypatch.setattr(replay_module, "create_app", lambda *a, **kw: pytest.fail("started proxy"))
+    with pytest.raises(ValueError, match=f"cached_input_per_million.*'{model}'"):
+        asyncio.run(replay_module.replay(frame, answers, POLICY, PRICES, ["t"], mode=mode))
+
+
+@pytest.mark.parametrize("mode", ["shadow", "route"])
+def test_only_selected_cache_hits_require_a_cache_rate(evidence, mode):
+    frame, answers = evidence
+    other = frame.assign(task_id="other", prompt="other question", cached_tokens=100)
+    frame = pd.concat([frame.assign(cached_tokens=0), other], ignore_index=True)
+    result = asyncio.run(replay_module.replay(frame, answers, POLICY, PRICES, ["t"], mode=mode))
+    report = result["shadow_report"] if mode == "shadow" else result["ledger"]
+    assert report["frontier_cost_usd"] == pytest.approx(0.0011)
+
+
+@pytest.mark.parametrize("mode", ["shadow", "route"])
+@pytest.mark.parametrize("field", ["input_per_million", "output_per_million"])
+def test_incomplete_frontier_prices_fail_before_replay(evidence, mode, field):
+    frame, answers = evidence
+    prices = {**PRICES, "big": dict(PRICES["big"])}
+    del prices["big"][field]
+    with pytest.raises(ValueError, match="Missing replay prices for model 'big'"):
+        asyncio.run(replay_module.replay(frame, answers, POLICY, prices, ["t"], mode=mode))
+
+
 def test_zero_priced_replay_has_no_defined_savings_fraction(evidence):
     frame, answers = evidence
     prices = {model: {"input_per_million": 0.0, "output_per_million": 0.0} for model in PRICES}
