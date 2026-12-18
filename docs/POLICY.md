@@ -261,8 +261,13 @@ the first tasks in sorted task-ID order after this selection, not a random sampl
 The default mode is `shadow`; add `--mode route` to exercise routing and read its
 costs from the ledger. Both use local recorded replies. Costs use the recorded
 token counts and the supplied per-million input/output prices for each model,
-for example `{"MODEL": {"input_per_million": 1.0, "output_per_million": 2.0}}`.
-They are replay costs under those prices, not a reconstruction of a provider bill.
+for example `{"MODEL": {"input_per_million": 1.0, "output_per_million": 2.0, "cached_input_per_million": 0.1}}`.
+When a selected recording has positive `cached_tokens`, include
+`cached_input_per_million` for that model. Cached tokens are part of the input
+total. Both modes charge them at the cache rate and the remaining input at the
+ordinary rate, including for the frontier baseline. With missing or zero cache
+counts, replay charges all input at the ordinary rate. These figures estimate
+costs under the supplied prices.
 
 Prepare the evidence before running:
 
