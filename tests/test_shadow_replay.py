@@ -9,6 +9,7 @@ import pytest
 
 from tine.data import synthetic_fixture, write_outcomes
 from tine.policy import freeze_policy
+from tine.shadow import CANCELLED_REASON, RATE_LIMITED_REASON, ShadowStore
 
 spec = importlib.util.spec_from_file_location(
     "tine_shadow_replay", Path(__file__).parents[1] / "scripts" / "shadow_replay.py")
@@ -262,6 +263,61 @@ def test_replay_cli_matches_answers_to_source_outcomes_before_starting(evidence,
     with pytest.raises(ValueError, match="tenant"):
         replay_module.main(["--outcomes", str(outcomes), "--answers", str(answers),
                             "--policy", str(policy), "--prices", str(prices)])
+
+
+def test_failed_shadow_write_cannot_turn_a_loss_into_a_frontier_grade(evidence, monkeypatch, tmp_path):
+    frame, answers = evidence
+    frame["success"] = frame.model == "big"
+    answers[("t", "big")] = "B"
+    paths = {name: tmp_path / name for name in ("outcomes.jsonl", "answers.csv", "policy.json", "prices.json")}
+    write_outcomes(frame, paths["outcomes.jsonl"])
+    with paths["answers.csv"].open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("task_id", "model", "answer"))
+        writer.writerows((task, model, answer) for (task, model), answer in answers.items())
+    paths["policy.json"].write_text(json.dumps(POLICY))
+    paths["prices.json"].write_text(json.dumps(PRICES))
+    output = tmp_path / "report.json"
+    arguments = [part for path in paths.values() for part in (f"--{path.stem}", str(path))]
+    replay_module.main([*arguments, "--output", str(output)])
+    original = output.read_bytes()
+    assert json.loads(original)["graded"]["degradation_rate"] == 1.0
+
+    def fail_write(self, **kwargs):
+        raise OSError("shadow storage unavailable")
+
+    monkeypatch.setattr(ShadowStore, "record", fail_write)
+    with pytest.raises(ValueError, match="Incomplete shadow replay"):
+        replay_module.main([*arguments, "--output", str(output)])
+    assert output.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", [CANCELLED_REASON, RATE_LIMITED_REASON, "wrong_id"])
+def test_shadow_replay_requires_completed_runs_for_the_requested_ids(evidence, monkeypatch, change):
+    frame, answers = evidence
+    record = ShadowStore.record
+
+    def altered_record(self, **kwargs):
+        if change == "wrong_id":
+            kwargs["request_id"] = "different-request"
+        else:
+            kwargs["skip_reason"] = change
+        record(self, **kwargs)
+
+    monkeypatch.setattr(ShadowStore, "record", altered_record)
+    with pytest.raises(ValueError, match="Incomplete shadow replay"):
+        asyncio.run(replay_module.replay(frame, answers, POLICY, PRICES, ["t"]))
+
+
+@pytest.mark.parametrize("frontier_only", [False, True])
+def test_shadow_replay_grades_real_fallback_and_frontier_only_policies(evidence, frontier_only):
+    frame, answers = evidence
+    answers[("t", "a")] = "disagree"
+    frame["success"] = frame.model != "big"
+    policy = {**POLICY, "stages": [], "guarantee": {"certified": False}} if frontier_only else POLICY
+    result = asyncio.run(replay_module.replay(frame, answers, policy, PRICES, ["t"]))
+    assert result["shadow_report"]["shadowed_requests"] == (0 if frontier_only else 1)
+    assert result["graded"] == {"policy_accuracy": 0.0, "frontier_accuracy": 0.0, "degradation_rate": 0.0}
 
 
 def test_replay_reports_savings_and_grades_from_recorded_answers():

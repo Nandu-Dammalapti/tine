@@ -165,14 +165,27 @@ async def replay(outcomes, answers: dict, policy: dict, prices: dict, task_ids: 
                                              json={"model": frontier, "messages": [{"role": "user", "content": prompt}]})
                 response.raise_for_status()
                 request_tasks[response.headers["x-tine-request-id"]] = task_id
-            report = (await client.get("/v1/shadow", headers=headers)).json() if mode == "shadow" else None
+            if mode == "shadow":
+                response = await client.get("/v1/shadow", headers=headers)
+                response.raise_for_status()
+                report = response.json()
     if mode == "route":
         return route_summary(ledger, tenant, request_tasks, rows, frontier, prices, policy)
     # What a live deployment cannot see: whether each path's answer was right.
-    served = {row["request_id"]: row for row in ledger._db.execute("SELECT request_id, accepted, served_by FROM shadow_runs")}
+    served = {row["request_id"]: row for row in ledger._db.execute(
+        "SELECT request_id, accepted, served_by FROM shadow_runs WHERE tenant=?", (tenant,))}
+    # The live proxy can still return a frontier answer when shadowing fails.
+    # Only a completed run tells us whether the policy would have escalated.
+    # Cancelled and rate-limited runs have rows but are excluded from the report.
+    if policy["stages"]:
+        completed = report["shadowed_requests"]
+        if completed != len(task_ids) or served.keys() != request_tasks.keys():
+            raise ValueError(f"Incomplete shadow replay: {completed} of {len(task_ids)} runs completed, "
+                             f"{len(request_tasks.keys() - served.keys())} request IDs missing. "
+                             "Check for failed, skipped or interrupted shadow runs before grading.")
     policy_right = frontier_right = lost = 0
     for request_id, task_id in request_tasks.items():
-        run = served.get(request_id)
+        run = served[request_id] if policy["stages"] else None
         front = bool(rows[(task_id, frontier)].success)
         mine = bool(rows[(task_id, run["served_by"])].success) if run is not None and run["accepted"] else front
         policy_right += mine

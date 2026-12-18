@@ -286,6 +286,13 @@ inventing labels, answers or token counts. If it cannot recover the frozen task 
 use the original group file; removing `--group-outcomes` changes what is evaluated
 and does not repair the held-out comparison.
 
+For policies with cheaper stages, shadow replay requires a completed shadow run
+for each selected request. If the proxy skips a run, loses the ledger write or
+records an interrupted run, replay stops with `Incomplete shadow replay` and
+leaves the previous report in place. A completed run that rejects every cheaper
+answer still receives the frontier grade. A frontier-only policy needs no shadow
+runs and uses the frontier grades directly.
+
 Choose a separate output file. Replay refuses to overwrite any supplied outcomes,
 group outcomes, answers, policy or prices file, including symbolic and hard-link
 aliases. To turn the saved JSON into HTML, follow [REPORT.md](REPORT.md#usage).
