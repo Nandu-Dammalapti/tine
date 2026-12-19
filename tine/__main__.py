@@ -39,6 +39,23 @@ def freeze_notes(policy: dict) -> list[str]:
     return notes
 
 
+def _protect_inputs(parser, output, *sources, experiment=False):
+    """Refuse output paths that would replace or remove supplied evidence."""
+    if experiment:
+        from tine.artifacts import RUN_FILES
+
+        # Publication also removes stale artifacts from other experiment types.
+        targets = (output / name for name in RUN_FILES)
+    else:
+        targets = (output,)
+    inputs = [(source, source.resolve()) for source in sources if source is not None]
+    for target in targets:
+        destination = target.resolve()
+        for source, resolved in inputs:
+            if destination == resolved or (target.exists() and source.exists() and target.samefile(source)):
+                parser.error(f"--output conflicts with input {source}. Choose a separate output path.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="tine")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -171,6 +188,7 @@ def main(argv=None):
             frame = synthetic_fixture(n_tasks=args.tasks, seed=args.seed)
             frontier = "frontier"
         else:
+            _protect_inputs(parser, args.output, args.input, args.embeddings, experiment=True)
             frame, frontier = read_outcomes(args.input), args.frontier
         summary = run_experiment(frame, frontier, args.output, epsilon=args.epsilon,
                                  delta=args.delta, seed=args.seed,
@@ -193,6 +211,8 @@ def main(argv=None):
         from tine.checks import read_checks
         from tine.data import read_outcomes
 
+        _protect_inputs(parser, args.output, args.input, args.checks, args.catch_rates, args.gate_embeddings,
+                        experiment=True)
         checks = read_checks(args.checks) if args.checks else None
         catch_rates = None
         if args.catch_rates:
@@ -223,6 +243,7 @@ def main(argv=None):
         from tine.policy import check_answer_pattern, dumps, freeze_policy
 
         # Checked before the outcomes are read, so a typo does not cost a long run.
+        _protect_inputs(parser, args.output, args.input, args.checks)
         if args.tenant is not None and not args.tenant.strip():
             parser.error("--tenant must be a nonempty name")
         if args.answer_pattern is not None:
