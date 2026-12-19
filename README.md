@@ -89,6 +89,8 @@ Latency sampling supports both `--rule absolute` and `--rule relative`. Relative
 
 Experiment outputs are generated in a temporary sibling directory and published together when the run succeeds. Reruns preserve the previous results on generation failure and keep unrelated files such as user notes. A hidden sibling `.tine.lock` file coordinates writers targeting the same directory on Linux and macOS. Choose a dedicated output directory outside the current working directory's ancestor chain. Output directories and generated artifact paths must be regular directories/files. If publication rollback fails, the error identifies the preserved recovery directory. Demo runs also publish their source outcome snapshot with the reports. Canonical CSV/JSONL exports use atomic file replacement to preserve existing data when encoding or writing fails. Reports recognize synthetic provenance even when those outcomes are reloaded through `tine run` or mixed with recorded data.
 
+When reusing a demo snapshot, point `run` or `cascade` at a separate output directory. For example, use `--input artifacts/demo/synthetic-outcomes.jsonl --output artifacts/evaluation`. A rerun clears old experiment files even when it does not regenerate them. Both commands reject an output directory if that cleanup would replace or remove a supplied input, including checks, catch rates or embeddings.
+
 For real data, import existing graded outcomes rather than regenerating answers:
 
 ```bash

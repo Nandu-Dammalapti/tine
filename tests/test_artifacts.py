@@ -3,7 +3,70 @@ from pathlib import Path
 
 import pytest
 
+from tine.__main__ import main
 from tine.artifacts import experiment_output
+
+
+@pytest.mark.parametrize("source", ["outcomes", "checks"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+def test_freeze_policy_refuses_to_replace_its_evidence(tmp_path, capsys, source, alias):
+    from tine.data import synthetic_fixture, write_outcomes
+
+    frame = synthetic_fixture(30)
+    outcomes, checks = tmp_path / "outcomes.csv", tmp_path / "checks.csv"
+    write_outcomes(frame, outcomes)
+    frame[["task_id", "model"]].assign(passed=True).to_csv(checks, index=False)
+    before = {path: path.read_bytes() for path in (outcomes, checks)}
+    evidence = outcomes if source == "outcomes" else checks
+    output = evidence
+    if alias != "direct":
+        output = tmp_path / "policy.json"
+        if alias == "symlink":
+            output.symlink_to(evidence)
+        else:
+            output.hardlink_to(evidence)
+    with pytest.raises(SystemExit) as refused:
+        main(["freeze-policy", "--input", str(outcomes), "--checks", str(checks),
+              "--frontier", "frontier", "--epsilon", "0.04", "--output", str(output)])
+    assert refused.value.code == 2 and "--output conflicts with input" in capsys.readouterr().err
+    assert all(path.read_bytes() == data for path, data in before.items())
+    assert output.samefile(evidence)
+
+
+@pytest.mark.parametrize("command,option,filename", [
+    ("run", "--input", "synthetic-outcomes.jsonl"),
+    ("run", "--embeddings", "metrics.csv"),
+    ("cascade", "--input", "synthetic-outcomes.jsonl"),
+    ("cascade", "--checks", "cascade-runs.csv"),
+    ("cascade", "--catch-rates", "metrics.csv"),
+    ("cascade", "--gate-embeddings", "summary.json"),
+])
+def test_experiment_cli_protects_inputs_even_when_a_rerun_would_remove_them(tmp_path, capsys,
+                                                                           command, option, filename):
+    output = tmp_path / "run"
+    output.mkdir()
+    source = output / filename
+    source.write_bytes(b"original evidence")
+    alias = tmp_path / "source"
+    alias.symlink_to(source)
+    args = [command, "--frontier", "frontier", "--output", str(output), option, str(alias)]
+    if option != "--input":
+        args.extend(["--input", str(tmp_path / "not-read.jsonl")])
+    with pytest.raises(SystemExit) as refused:
+        main(args)
+    assert refused.value.code == 2 and "--output conflicts with input" in capsys.readouterr().err
+    assert alias.read_bytes() == b"original evidence"
+
+
+def test_experiment_cli_preserves_an_unrelated_input_inside_the_output_directory(tmp_path):
+    from tine.data import synthetic_fixture, write_outcomes
+
+    source = tmp_path / "evidence.jsonl"
+    write_outcomes(synthetic_fixture(30), source)
+    before = source.read_bytes()
+    main(["cascade", "--frontier", "frontier", "--seeds", "1", "--input", str(source), "--output", str(tmp_path)])
+    assert source.read_bytes() == before
+    assert (tmp_path / "cascade-summary.csv").is_file()
 
 
 def test_publication_keeps_user_files_and_replaces_the_complete_run(tmp_path):
