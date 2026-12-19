@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -82,6 +83,57 @@ def test_replay_cli_writes_a_separate_report_and_preserves_inputs(replay_files, 
     assert report["requests"] > 0 and "graded" in report
     assert json.loads(capsys.readouterr().out) == report
     assert {name: path.read_bytes() for name, path in replay_files.items()} == before
+
+
+@pytest.mark.parametrize("seed", [0, np.int64(2**53 + 1)])
+def test_frozen_split_survives_json_round_trip(seed):
+    from tine.policy import FREEZE_UNCHANGED, dumps, freeze_state
+
+    frame = synthetic_fixture(100)
+    checks = frame[["tenant", "task_id", "model"]].assign(passed=True)
+    shares = [0.2, 0.4, 0.4]
+    policy = freeze_policy(frame, "frontier", checks, epsilon=0.04, seed=seed, fractions=iter(shares))
+    saved = json.loads(dumps(policy))
+    assert type(saved["provenance"]["seed"]) is int
+    assert saved["provenance"]["seed"] == int(seed)
+    assert saved["provenance"]["fractions"] == shares
+    assert freeze_state(saved) == FREEZE_UNCHANGED
+    tasks = sorted(frame.task_id.unique())
+    parts = np.random.default_rng(int(seed)).choice(3, size=len(tasks), p=shares)
+    expected = {task for task, part in zip(tasks, parts) if part == 2}
+    assert saved["estimate"]["test_tasks"] == len(expected)
+    assert replay_module.test_part(frame.sample(frac=1, random_state=7), saved) == expected
+
+
+@pytest.mark.parametrize("field, value", [
+    ("seed", None), ("seed", True), ("seed", -1), ("seed", 42.0), ("seed", [42]),
+    ("fractions", None), ("fractions", []), ("fractions", [0.5, 0.5, 0]),
+    ("fractions", [0.4, 0.3, 0.4]), ("fractions", [True, 0.3, 0.3]),
+])
+def test_freeze_and_replay_reject_invalid_split_parameters(frozen_group, field, value):
+    frame, policy = frozen_group
+    checks = frame[["tenant", "task_id", "model"]].assign(passed=True)
+    with pytest.raises(ValueError, match=field):
+        freeze_policy(frame, "frontier", checks, epsilon=0.04, **{field: value})
+    policy["provenance"][field] = value
+    with pytest.raises(ValueError, match=field):
+        replay_module.test_part(frame, policy)
+
+
+def test_replay_detects_changed_assignment_even_with_identical_split_counts(frozen_group):
+    frame, policy = frozen_group
+    # On these 30 tasks both seeds produce 9 choose, 9 certify and 12 test tasks.
+    policy["provenance"]["seed"] = 194
+    with pytest.raises(ValueError, match="frozen task assignments"):
+        replay_module.test_part(frame, policy)
+
+
+def test_replay_accepts_legacy_policy_without_split_digest(frozen_group):
+    frame, policy = frozen_group
+    expected = replay_module.test_part(frame, policy)
+    del policy["provenance"]["split_sha256"]
+    del policy["provenance"]["content_sha256"]
+    assert replay_module.test_part(frame, policy) == expected
 
 
 def test_replay_reconstructs_only_the_frozen_task_groups_test_part(frozen_group):
