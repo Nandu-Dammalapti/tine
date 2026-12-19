@@ -34,8 +34,10 @@ certified experiment does. The file it writes holds:
   frontier's: how often the chain's accepted answer differed from the frontier's on
   the graded tasks without being a loss (The drift baseline, below). Shadow mode's
   drift check allows for that share on top of epsilon.
-- `provenance`: seed, split, task count, a digest of the task ids, and
-  `content_sha256`, the freeze digest (below).
+- `provenance` records the seed, split fractions, task count, task ID digest,
+  task assignment digest (`split_sha256`) and freeze digest (`content_sha256`).
+  The Python API accepts a nonnegative integer seed and three positive fractions
+  summing to one. The defaults are seed 42 and a 40/30/30 split.
 - `answer_pattern`, only with `--answer-pattern REGEX`: the regular expression the
   proxy reads a comparable answer with (the last match, its first group if it has
   one). The CLI checks it before reading any data and refuses an empty or invalid
@@ -50,7 +52,7 @@ certified experiment does. The file it writes holds:
 `--tenant NAME` names the tenant in the file (default: the tenant in `--input`).
 When it differs, the outcomes' tenant is kept in `provenance.outcomes_tenant`. Do not
 edit `tenant` by hand: it shows as an edit. `freeze-policy` refuses an epsilon of 0
-or 1. Without the new flags the output is unchanged apart from the digest field.
+or 1.
 
 After the JSON the command prints one line to read beside the bound: the losses on
 the held-out test part with their 95% upper bound, and the losses seen on the certify
@@ -280,6 +282,11 @@ Prepare the evidence before running:
   membership, not the contents of prompts, answers or grades; keep the original
   evidence unchanged. A policy without the required provenance cannot recover this
   split through the tool.
+- With `--group-outcomes`, replay checks `split_sha256` when present. It verifies
+  each task's assignment to choose, certify or test, even if the counts match.
+  Older policies without that digest still use the task set, seed and fractions.
+  A null seed cannot recover the original split. Freezing again with a fixed seed
+  creates a new evaluation.
 
 If replay reports missing evidence, restore the matching recorded run rather than
 inventing labels, answers or token counts. If it cannot recover the frozen task set,

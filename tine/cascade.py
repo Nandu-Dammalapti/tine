@@ -19,6 +19,7 @@ enough. Both are fitted on tasks kept apart from the choose / certify / test par
 
 from __future__ import annotations
 
+import hashlib
 import json
 from itertools import permutations
 
@@ -40,6 +41,32 @@ DEFAULT_RESPONSE_THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9, 0.95)
 # training tasks than the four-feature response check, which leaves more to certify on.
 GATE_FRACTIONS = (0.35, 0.1, 0.2, 0.2, 0.15)
 RESPONSE_FRACTIONS = (0.2, 0.1, 0.15, 0.4, 0.15)
+
+
+def _split_fractions(values, parts: int) -> tuple[float, ...]:
+    message = f"fractions must be {parts} positive shares summing to 1"
+    try:
+        fractions = tuple(_probability(value, "entry in fractions") for value in values)
+    except TypeError as exc:
+        raise ValueError(message) from exc
+    if len(fractions) != parts or not np.isclose(sum(fractions), 1, rtol=0, atol=1e-12) or min(fractions) <= 0:
+        raise ValueError(message)
+    return fractions
+
+
+def policy_split(task_ids, seed: int, fractions) -> tuple[np.ndarray, dict]:
+    """Assign ordered task IDs to choose/certify/test and record how to verify replay."""
+    seed = _integer(seed, "seed")
+    fractions = _split_fractions(fractions, 3)
+    part = np.random.default_rng(seed).choice(3, size=len(task_ids), p=fractions)
+    if len(set(part)) < 3:
+        raise ValueError("Too few tasks for separate choose, certify and test parts")
+    # JSON escapes embedded newlines so each line identifies exactly one assignment.
+    digest = hashlib.sha256()
+    for task_id, index in zip(task_ids, part):
+        row = json.dumps([str(task_id), int(index)], separators=(",", ":"))
+        digest.update(row.encode("utf-8") + b"\n")
+    return part, {"seed": seed, "fractions": list(fractions), "split_sha256": digest.hexdigest()}
 
 
 def gate(scores, tau):
@@ -361,9 +388,7 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
     parts = 5 if fitted else 3
     if fit_fractions is None:
         fit_fractions = GATE_FRACTIONS if gated else RESPONSE_FRACTIONS
-    fractions = tuple(_probability(value, "fraction") for value in (fit_fractions if fitted else fractions))
-    if len(fractions) != parts or not np.isclose(sum(fractions), 1, rtol=0, atol=1e-12) or min(fractions) <= 0:
-        raise ValueError(f"fractions must be {parts} positive shares summing to 1")
+    fractions = _split_fractions(fit_fractions if fitted else fractions, parts)
     gate_thresholds = tuple(_probability(value, "gate threshold") for value in gate_thresholds)
     if gated and not gate_thresholds:
         raise ValueError("A gated experiment requires at least one gate threshold")

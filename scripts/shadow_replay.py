@@ -42,7 +42,6 @@ import sys
 from pathlib import Path
 
 import httpx
-import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -56,6 +55,8 @@ from tine.shadow import WHOLE_REPLY_PATTERN  # noqa: E402
 
 def test_part(group_outcomes, policy: dict) -> set[str]:
     """Recover the frozen test split only from its recorded complete task group."""
+    from tine.cascade import policy_split
+
     provenance = policy.get("provenance")
     required = {"seed", "fractions", "complete_tasks", "task_ids_sha256"}
     if not isinstance(provenance, dict) or not required.issubset(provenance):
@@ -74,7 +75,9 @@ def test_part(group_outcomes, policy: dict) -> set[str]:
     if (len(tasks) != provenance["complete_tasks"]
             or identity.hexdigest() != provenance["task_ids_sha256"]):
         raise ValueError("Group outcomes do not recover the frozen task set; use the original group outcomes")
-    part = np.random.default_rng(provenance["seed"]).choice(3, size=len(tasks), p=list(provenance["fractions"]))
+    part, split = policy_split(tasks.task_id, provenance["seed"], provenance["fractions"])
+    if "split_sha256" in provenance and provenance["split_sha256"] != split["split_sha256"]:
+        raise ValueError("Replay does not reproduce the frozen task assignments. Check the original policy and group.")
     return set(tasks.task_id[part == 2])
 
 

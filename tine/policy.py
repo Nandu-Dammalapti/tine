@@ -119,10 +119,8 @@ def freeze_policy(frame, frontier: str, checks, *, epsilon: float, delta: float 
     names none would serve every answer of that model unchecked under a guarantee
     that does not cover it.
     """
-    import numpy as np
-
     from tine.calibration import _probability
-    from tine.cascade import candidate_chains, certify_chain, chain_metrics
+    from tine.cascade import candidate_chains, certify_chain, chain_metrics, policy_split
     from tine.checks import check_matches, prepare_checks
     from tine.pipeline import complete_tasks, matrix
 
@@ -144,9 +142,7 @@ def freeze_policy(frame, frontier: str, checks, *, epsilon: float, delta: float 
     outcomes = matrix(frame, tasks, models, "success", boolean=True)
     costs = matrix(frame, tasks, models, "cost_usd")
     passes, coverage = prepare_checks(checks, tasks, models)
-    part = np.random.default_rng(seed).choice(3, size=len(tasks), p=list(fractions))
-    if len(set(part)) < 3:
-        raise ValueError("Too few tasks for separate choose, certify and test parts")
+    part, split = policy_split(tasks.task_id, seed, fractions)
     choose, certify, test = (part == index for index in range(3))
 
     def rows(mask):
@@ -192,8 +188,8 @@ def freeze_policy(frame, frontier: str, checks, *, epsilon: float, delta: float 
             "frontier_call_rate": on_test["frontier_call_rate"]},
         **({"drift_baseline": baseline} if baseline is not None else {}),
         "provenance": {
-            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), "seed": seed,
-            "fractions": list(fractions), "complete_tasks": len(tasks), "excluded_tasks": len(excluded),
+            "created": datetime.now(timezone.utc).isoformat(timespec="seconds"), **split,
+            "complete_tasks": len(tasks), "excluded_tasks": len(excluded),
             "candidates": len(models) - 1, "task_ids_sha256": identity.hexdigest(), "check_coverage": coverage,
             **({"outcomes_tenant": source} if tenant is not None and tenant != source else {})},
     }
