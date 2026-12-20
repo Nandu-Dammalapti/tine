@@ -156,6 +156,31 @@ def test_constant_labels_and_tiny_training_sets():
     assert result.tolist() == [[0.0, 1.0]]
 
 
+def test_fit_order_does_not_break_neighbor_ties_or_reorder_predictions():
+    train = outcomes("train", n=4)
+    calibration = outcomes("score", n=2)
+    requests = tasks(outcomes("query", n=3)).iloc[::-1]
+    for frame in (train, calibration, requests):
+        frame["prompt"] = frame["task_id"]
+    # Tasks 0 and 1 have identical features but opposite cheap-model labels.
+    # Tasks 2 and 3 anchor the calibration at 0 and 1.
+    vectors = np.eye(3)
+    lookup = {("team-a", f"{prefix}-{i}"): vectors[index]
+              for prefix, indices in (("train", [0, 0, 1, 2]), ("score", [1, 2]), ("query", [1, 0, 2]))
+              for i, index in enumerate(indices)}
+
+    def fit(rows, scores):
+        return Router("frontier", embedding_lookup=lookup, n_neighbors=1, n_clusters=2).fit(rows, scores)
+
+    first = fit(train, calibration)
+    second = fit(train.iloc[::-1], calibration.iloc[::-1])
+    for method in ("knn", "cluster", "logistic"):
+        expected = first.predict_scores(requests, method)
+        np.testing.assert_array_equal(second.predict_scores(requests, method), expected)
+        np.testing.assert_array_equal(first.predict_scores(requests.iloc[::-1], method), expected[::-1])
+    assert first.predict_scores(requests, "knn")[[0, 2], 0].tolist() == [1, 0]
+
+
 def test_fixed_embeddings_are_used_without_tfidf():
     train, calibration, test = outcomes("train"), outcomes("score"), outcomes("test")
     all_tasks = tasks(pd.concat([train, calibration, test]))
