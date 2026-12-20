@@ -114,6 +114,17 @@ def test_full_experiment_reports_fallback_and_no_split_leakage(tmp_path):
 
 
 
+def test_reordering_outcomes_preserves_calibration_and_routing(tmp_path):
+    frame = synthetic_fixture(n_tasks=200, seed=12)
+    shuffled = frame.sample(frac=1, random_state=7).reset_index(drop=True)
+    # Use a permissive synthetic limit so the test exercises routes beyond fallback.
+    first = run_experiment(frame, "frontier", tmp_path / "first", epsilon=0.4)
+    second = run_experiment(shuffled, "frontier", tmp_path / "second", epsilon=0.4)
+    assert first["dataset_sha256"] == second["dataset_sha256"]
+    for filename in ("splits.csv", "calibration.json", "curves.csv", "decisions.csv", "group-metrics.csv"):
+        assert (tmp_path / "first" / filename).read_bytes() == (tmp_path / "second" / filename).read_bytes()
+
+
 def test_dataset_fingerprint_distinguishes_small_costs(tmp_path):
     frame = synthetic_fixture(n_tasks=16)
     frame.loc[0, "cost_usd"] = 1e-11
