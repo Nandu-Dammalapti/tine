@@ -68,6 +68,15 @@ def test_latency_requires_positive_sample_limit(setup, samples):
         benchmark_routing(router, tasks, {}, "logistic", samples=samples)
 
 
+def test_latency_requires_a_reproducible_seed(setup):
+    router, tasks = setup
+    policy = {"coding": {"tau": None, "force_frontier": True}}
+    with pytest.raises(ValueError, match="seed"):
+        benchmark_routing(router, tasks, policy, "knn", samples=1, seed=None)
+    result = benchmark_routing(router, tasks, policy, "knn", samples=1, seed=np.int64(7))
+    assert type(result["seed"]) is int and result["seed"] == 7
+
+
 def test_latency_requires_tenant_isolation_and_policy_coverage(setup):
     router, tasks = setup
     with pytest.raises(ValueError, match="frozen calibration policy"):

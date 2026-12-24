@@ -161,6 +161,13 @@ def main(argv=None):
                              "are cut. An open stream is cut at this time too. Whole number, at least 1 "
                              f"(default {SERVE_SHUTDOWN_SECONDS})")
     args = parser.parse_args(argv)
+    if args.command in {"preflight", "run", "demo"}:
+        from tine.routing import router_seed
+
+        try:
+            router_seed(args.seed)
+        except ValueError as exc:
+            parser.error(f"invalid --seed value {args.seed} ({exc})")
     if args.command == "serve" and args.shutdown_seconds < 1:
         parser.error("--shutdown-seconds must be at least 1")
     if args.command in {"run", "demo"}:

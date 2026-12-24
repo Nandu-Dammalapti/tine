@@ -17,6 +17,57 @@ def test_duplicate_prompts_stay_in_same_partition():
     pd.testing.assert_frame_equal(split, split_tasks(tasks))
 
 
+@pytest.mark.parametrize("seed", [
+    None, True, np.bool_(False), -1, 42.0, [42], np.random.default_rng(0), np.timedelta64(1, "D"),
+])
+def test_splits_require_a_reproducible_integer_seed(seed):
+    tasks = synthetic_fixture(20).drop_duplicates("task_id")
+    with pytest.raises(ValueError, match="seed"):
+        split_tasks(tasks, seed)
+
+
+@pytest.mark.parametrize("seed", [None, True, -1, 2**32, np.uint64(2**63)])
+def test_preflight_and_run_reject_unsupported_router_seeds(tmp_path, seed):
+    from tine.routing import Router
+
+    frame = synthetic_fixture(20)
+    with pytest.raises(ValueError, match="seed"):
+        preflight(frame, "frontier", seed=seed)
+    with pytest.raises(ValueError, match="seed"):
+        run_experiment(frame, "frontier", tmp_path / "run", seed=seed)
+    assert not list(tmp_path.iterdir())
+    with pytest.raises(ValueError, match="seed"):
+        Router("frontier", seed=seed)
+
+
+@pytest.mark.parametrize("seed", [np.int64(0), np.uint32(2**32 - 1)])
+def test_preflight_seed_round_trips_through_json_and_matches_run(tmp_path, seed):
+    frame = synthetic_fixture(40)
+    report = json.loads(json.dumps(preflight(frame, "frontier", seed=seed)))
+    assert report["seed"] == int(seed)
+    run_experiment(frame, "frontier", tmp_path, seed=seed, thresholds=[0.5])
+    assert json.loads((tmp_path / "summary.json").read_text())["seed"] == report["seed"]
+    expected = split_tasks(complete_tasks(frame, "frontier")[1], report["seed"])
+    actual = pd.read_csv(tmp_path / "splits.csv")
+    assert actual.set_index("task_id").split.to_dict() == expected.set_index("task_id").split.to_dict()
+
+
+@pytest.mark.parametrize("command", ["preflight", "run", "demo"])
+def test_invalid_cli_seed_fails_before_reading_data(command, tmp_path, capsys):
+    from tine.__main__ import main
+
+    args = [command, "--seed", str(2**32)]
+    if command != "demo":
+        args += ["--input", str(tmp_path / "missing.jsonl"), "--frontier", "frontier"]
+    if command != "preflight":
+        args += ["--output", str(tmp_path / "run")]
+    with pytest.raises(SystemExit) as exc:
+        main(args)
+    assert exc.value.code == 2
+    assert "--seed" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
 def test_incomplete_outcome_is_excluded_not_filled():
     frame = synthetic_fixture(n_tasks=30)
     missing_id = frame.iloc[0].task_id

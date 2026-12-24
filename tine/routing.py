@@ -22,11 +22,20 @@ from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import normalize
 from threadpoolctl import threadpool_limits
 
+from tine.calibration import _integer
 from tine.numeric import real_array
 
 
 TASK_COLUMNS = ["tenant", "task_id", "prompt", "task_type"]
 METHODS = ("logistic", "knn", "cluster")
+
+
+def router_seed(value: object) -> int:
+    """Use a fixed seed accepted by both NumPy splits and scikit-learn estimators."""
+    seed = _integer(value, "seed")
+    if seed > 2**32 - 1:
+        raise ValueError(f"seed must be at most {2**32 - 1}")
+    return seed
 
 
 def _validate_tasks(frame: pd.DataFrame, *, unique: bool = True) -> pd.DataFrame:
@@ -158,7 +167,7 @@ class Router:
         if not isinstance(n_clusters, int) or n_clusters < 1:
             raise ValueError("n_clusters must be a positive integer")
         self.frontier = frontier
-        self.seed = seed
+        self.seed = router_seed(seed)
         self.n_neighbors = n_neighbors
         self.n_clusters = n_clusters
         self.fitted_ = False
