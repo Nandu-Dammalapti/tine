@@ -151,7 +151,30 @@ def test_certification_requires_explicit_check_results(entrypoint, missing_part)
             certify_policies([[0]], [("fixture", choose, certify)], 1, epsilon=0.04, delta=0.05)
 
 
-def test_certification_falls_back_when_certify_part_disagrees():
+def test_selection_returns_a_reusable_chain_from_one_shot_indices():
+    selected = select_chain(OUTCOMES, COSTS, 2, epsilon=0.0, chains=[iter([0, 1])])
+    assert selected == [0, 1]
+    assert chain_metrics(selected, OUTCOMES, COSTS, 2)["savings"] == pytest.approx(0.25)
+
+
+def test_candidate_generator_can_reuse_its_list_between_yields():
+    def candidates():
+        chain = [0]
+        yield chain
+        chain[0] = 1
+        yield chain
+
+    outcomes = np.ones((400, 3), dtype=bool)
+    costs = np.tile([1.0, 2.0, 10.0], (400, 1))
+    choose = (outcomes, costs, outcomes)
+    certify = (outcomes.copy(), costs.copy(), outcomes.copy())
+    assert select_chain(outcomes, costs, 2, epsilon=0.02, chains=candidates()) == [0]
+    chain, bound = certify_chain(candidates(), choose, certify, 2, epsilon=0.02, delta=0.05)
+    assert chain == [0] and bound <= 0.02
+
+
+@pytest.mark.parametrize("candidate", [list, iter])
+def test_certification_falls_back_when_certify_part_disagrees(candidate):
     n = 400
     good = np.ones((n, 3), dtype=bool)
     costs = np.tile([1.0, 2.0, 10.0], (n, 1))
@@ -160,9 +183,9 @@ def test_certification_falls_back_when_certify_part_disagrees():
     passes_bad = bad.copy()
     passes_bad[:, 0] = True    # and the check misses it
     choose = (good, costs, good)
-    chain, bound = certify_chain([[0]], choose, (bad, costs, passes_bad), 2, epsilon=0.02, delta=0.05)
+    chain, bound = certify_chain([candidate([0])], choose, (bad, costs, passes_bad), 2, epsilon=0.02, delta=0.05)
     assert chain == [] and bound is None
-    chain, bound = certify_chain([[0]], choose, choose, 2, epsilon=0.02, delta=0.05)
+    chain, bound = certify_chain([candidate([0])], choose, choose, 2, epsilon=0.02, delta=0.05)
     assert chain == [0] and bound <= 0.02
 
 
@@ -231,7 +254,8 @@ def test_gate_thresholds_scores_and_rejects_bad_input():
         chain_metrics([0], OUTCOMES, COSTS, 2, eligible=OUTCOMES.astype(float))
 
 
-def test_gated_certification_uses_the_gate_when_the_check_is_weak():
+@pytest.mark.parametrize("candidate", [list, iter])
+def test_gated_certification_uses_the_gate_when_the_check_is_weak(candidate):
     from tine.cascade import certify_gated_chain
     n = 400
     outcomes = np.ones((n, 2), dtype=bool)
@@ -241,7 +265,7 @@ def test_gated_certification_uses_the_gate_when_the_check_is_weak():
     scores = np.where(outcomes, 0.9, 0.1)      # the predictor knows
     part = (outcomes, costs, passes, scores)
     assert certify_gated_chain([[0]], (None,), part, part, 1, epsilon=0.02, delta=0.05) == ([], None, None)
-    chain, tau, bound = certify_gated_chain([[0]], (None, 0.5), part, part, 1, epsilon=0.02, delta=0.05)
+    chain, tau, bound = certify_gated_chain([candidate([0])], (None, 0.5), part, part, 1, epsilon=0.02, delta=0.05)
     assert chain == [0] and tau == 0.5 and bound <= 0.02
     with pytest.raises(ValueError):
         certify_gated_chain([[0]], (), part, part, 1, epsilon=0.02, delta=0.05)
