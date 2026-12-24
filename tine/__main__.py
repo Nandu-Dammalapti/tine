@@ -144,6 +144,8 @@ def main(argv=None):
     preflight.add_argument("--epsilon", type=float, default=0.02)
     preflight.add_argument("--delta", type=float, default=0.05)
     preflight.add_argument("--seed", type=int, default=42)
+    preflight.add_argument("--loss", choices=("degradation", "net"), default="degradation",
+                           help="Match the loss used by run. Net loss planning assumes zero gains.")
     inspect = commands.add_parser("inspect", help="Validate canonical outcomes and show models/coverage")
     inspect.add_argument("--input", type=Path, required=True)
     backup = commands.add_parser("backup-ledger",
@@ -266,7 +268,7 @@ def main(argv=None):
         from tine.pipeline import preflight as outcome_preflight
 
         report = outcome_preflight(read_outcomes(args.input), args.frontier,
-                                   epsilon=args.epsilon, delta=args.delta, seed=args.seed)
+                                   epsilon=args.epsilon, delta=args.delta, seed=args.seed, loss=args.loss)
         print(json.dumps(report, indent=2, allow_nan=False))
     elif args.command == "inspect":
         from tine.data import read_outcomes

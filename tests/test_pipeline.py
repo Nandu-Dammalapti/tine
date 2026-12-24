@@ -267,6 +267,27 @@ def test_invalid_latency_count_cannot_replace_existing_output(tmp_path, samples)
     assert (output / "report.md").read_text() == "previous results"
 
 
+def test_preflight_cli_uses_the_selected_loss_for_group_readiness(tmp_path, capsys):
+    from tine.__main__ import main
+    from tine.data import write_outcomes
+
+    source = tmp_path / "outcomes.jsonl"
+    write_outcomes(synthetic_fixture(100), source)
+    args = ["preflight", "--input", str(source), "--frontier", "frontier", "--epsilon", "0.2"]
+    main(args)
+    default = json.loads(capsys.readouterr().out)
+    main([*args, "--loss", "net"])
+    net = json.loads(capsys.readouterr().out)
+    assert default["loss"] == "degradation" and net["loss"] == "net"
+    assert default["comparisons"] == net["comparisons"] == 3
+    assert default["groups"][0]["risk_calibration"] == net["groups"][0]["risk_calibration"] == 20
+    assert default["minimum_risk_tasks_at_zero_degradations"] == 19
+    assert default["groups"][0]["enough_risk_tasks_at_zero_degradations"] is True
+    assert net["minimum_risk_tasks_at_zero_degradations"] == 22
+    assert net["groups"][0]["enough_risk_tasks_at_zero_degradations"] is False
+    assert "zero gains" in net["risk_task_assumption"]
+
+
 def test_relative_rule_and_net_loss_are_recorded_and_validated(tmp_path):
     frame = synthetic_fixture(n_tasks=400, seed=3)
     summary = run_experiment(frame, "frontier", tmp_path / "run", rule="relative", loss="net")
