@@ -198,13 +198,15 @@ def candidate_chains(outcomes, costs, frontier_index: int, max_length: int = 3, 
 def select_chain(outcomes, costs, frontier_index: int, *, epsilon: float, catch: float = 1.0,
                  passes=None, chains=None):
     """Cheapest chain whose degradation rate on these tasks is at most epsilon
-    (point estimate, no safety margin). Returns ``[]`` (always frontier) if none fits.
+    (point estimate, no safety margin). Each candidate may be an iterator of
+    model indices. Returns the winning list of indices, or ``[]`` for always frontier.
     """
     epsilon = _probability(epsilon, "epsilon")
     catch = _probability(catch, "catch")
     chains = candidate_chains(outcomes, costs, frontier_index) if chains is None else chains
     best, best_savings = [], 0.0
-    for chain in chains:
+    # Keep the winning indices even if the caller yields iterators or reuses a list.
+    for chain in map(list, chains):
         metrics = chain_metrics(chain, outcomes, costs, frontier_index, catch, passes)
         if (metrics["degradation_rate"] <= epsilon and metrics["savings"] is not None
                 and metrics["savings"] > best_savings):
@@ -271,7 +273,8 @@ def certify_policies(chains, variants, frontier_index: int, *, epsilon: float, d
     (outcomes, costs, passes, eligible) on disjoint tasks: the same tasks in every
     variant, with that variant's check results and gate decisions. Nothing in a
     variant may be fitted on these tasks. Returns (chain, label, bound) or
-    ([], None, None). Check matrices must be supplied explicitly: the perfect-check
+    ([], None, None). Each candidate is read once and the winning chain is
+    returned as a list of indices. Check matrices must be supplied explicitly: the perfect-check
     simulation used by ``chain_metrics`` when passes is None cannot certify a policy.
     """
     epsilon = _probability(epsilon, "epsilon")
@@ -282,9 +285,11 @@ def certify_policies(chains, variants, frontier_index: int, *, epsilon: float, d
     for _, choose, certify in variants:
         if choose[2] is None or certify[2] is None:
             raise ValueError("Certification requires explicit check results for both choose and certify tasks")
+    # Snapshot each candidate before the first variant consumes it. All variants
+    # and the later certification pass must evaluate the same ordered indices.
     scored = [(chain, index, chain_metrics(chain, *choose[:2], frontier_index, passes=choose[2],
                                            eligible=choose[3]))
-              for chain in chains for index, (_, choose, _) in enumerate(variants)]
+              for chain in map(list, chains) for index, (_, choose, _) in enumerate(variants)]
     scored = [(c, v, m) for c, v, m in scored if m["degradation_rate"] <= epsilon
               and m["savings"] is not None and m["savings"] > 0]
     scored.sort(key=lambda cvm: (cvm[2]["degradation_rate"], -cvm[2]["savings"]))
