@@ -99,7 +99,7 @@ def complete_tasks(frame: pd.DataFrame, frontier: str):
     return frame, tasks, excluded
 
 
-def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42):
+def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42, loss="degradation"):
     """Check overlap and calibration sample sizes before fitting any router."""
     _, tasks, excluded = complete_tasks(frame, frontier)
     tasks = split_tasks(tasks, seed)
@@ -110,7 +110,7 @@ def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42):
     )
     # Fixed-sequence testing over thresholds: only groups x methods need Bonferroni.
     comparisons = len(groups) * len(METHODS)
-    minimum = minimum_risk_tasks(epsilon, delta, comparisons)
+    minimum = minimum_risk_tasks(epsilon, delta, comparisons, loss=loss)
     for group in groups:
         group["enough_risk_tasks_at_zero_degradations"] = (
             minimum is not None and group["risk_calibration"] >= minimum
@@ -118,6 +118,8 @@ def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42):
     return {
         "frontier": frontier, "epsilon": epsilon, "delta": delta, "seed": seed,
         "thresholds_in_grid": len(DEFAULT_THRESHOLDS), "comparisons": comparisons,
+        "loss": loss,
+        "risk_task_assumption": "zero degradations and zero gains" if loss == "net" else "zero degradations",
         "minimum_risk_tasks_at_zero_degradations": minimum,
         "complete_tasks": len(tasks), "groups": groups, "excluded": excluded,
     }

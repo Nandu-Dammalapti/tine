@@ -61,6 +61,35 @@ def test_minimum_sample_for_zero_events():
         assert result["force_frontier"] is expected_fallback
 
 
+@pytest.mark.parametrize("loss, family, needed", [
+    ("degradation", 3, 203), ("net", 3, 237), ("net", 6, 272),
+])
+def test_preflight_minimum_matches_calibration_without_gains_or_degradations(loss, family, needed):
+    assert minimum_risk_tasks(0.02, 0.05, family, loss=loss) == needed
+    for n in (needed - 1, needed):
+        result = calibrate(*example(n), 1, [1.0, 0.5], family_size=family, loss=loss)
+        assert result["corrected_alpha"] == pytest.approx(0.05 / family)
+        assert result["force_frontier"] is (n < needed)
+
+
+def test_preflight_net_minimum_is_conditional_on_zero_gains():
+    scores, costs, outcomes = example(211)
+    assert minimum_risk_tasks(0.02, 0.05, 3, loss="net") > len(scores)
+    outcomes[:20, 1] = False
+    result = calibrate(scores, costs, outcomes, 1, [0.5], family_size=3, loss="net")
+    assert result["gains"] == 20 and not result["force_frontier"]
+
+
+def test_preflight_validates_loss_and_per_bound_error_level():
+    with pytest.raises(ValueError, match="loss"):
+        minimum_risk_tasks(0.02, 0.05, 3, loss="unknown")
+    tiny = math.nextafter(0.0, 1.0)
+    with pytest.raises(ValueError, match="underflow"):
+        minimum_risk_tasks(0.02, tiny, 1, loss="net")
+    with pytest.raises(ValueError, match="underflow"):
+        calibrate(*example(10), 1, [0.5], delta=tiny, loss="net")
+
+
 def test_degradation_is_not_net_accuracy_loss():
     scores, costs, outcomes = example(1000)
     outcomes[:200, 1] = False  # cheap model improves these tasks
