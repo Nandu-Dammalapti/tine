@@ -30,6 +30,14 @@ the bound applies under the stated independent-sampling assumptions. Delta appli
 per seed/epsilon/check setting, not simultaneously across the whole sweep. Choosing
 settings after inspecting held-out results requires fresh evaluation data.
 
+Each seed contributes one run per method, epsilon and check setting.
+`--seeds 3` uses seeds 0, 1 and 2. The JSON summary records the count in
+`seeds` and the ordered list in `seed_values`. To avoid counting a run twice,
+use distinct seeds in the Python API and distinct values within each
+`--epsilon` and simulated `--catch` list. For example, `--catch 1 1.0` repeats
+the same rate and is rejected. With `--checks`, measured results replace the
+numeric catch list.
+
 Savings include recorded model-generation costs and all attempted models. `tine
 cascade` adds no check cost of its own. For a result net of routing cost, the check's
 cost must already be in the outcomes it reads: `scripts/agreement_pairs.py` charges

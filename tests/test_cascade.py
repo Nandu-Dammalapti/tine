@@ -79,6 +79,35 @@ def test_experiment_writes_held_out_summary(tmp_path):
     assert "SYNTHETIC outcomes" in (tmp_path / "report.md").read_text()
 
 
+@pytest.mark.parametrize(("kwargs", "field"), [
+    ({"seeds": [4, 7, np.int64(4)]}, "seed"),
+    ({"epsilons": [0.02, 0.01, 2e-2]}, "epsilon"),
+    ({"catches": [1, 0.9, 1.0]}, "catch"),
+])
+def test_duplicate_sweep_values_preserve_previous_results(tmp_path, kwargs, field):
+    summary = tmp_path / "cascade-summary.json"
+    summary.write_text("{}")
+    settings = {"seeds": [0, 1], "epsilons": [0.02], "catches": [1.0], **kwargs}
+    with pytest.raises(ValueError, match=field):
+        run_cascade_experiment(synthetic_fixture(200), "frontier", tmp_path, **settings)
+    assert summary.read_text() == "{}"
+    assert list(tmp_path.iterdir()) == [summary]
+
+
+def test_sweep_has_one_run_per_seed_setting_and_method(tmp_path):
+    import json
+
+    run_cascade_experiment(synthetic_fixture(200), "frontier", tmp_path,
+                           seeds=iter([np.int64(7), 2]), epsilons=[0.02, 0.01], catches=[1.0, 0.9])
+    result = json.loads((tmp_path / "cascade-summary.json").read_text())
+    assert result["seed_values"] == [7, 2]
+    assert result["seeds"] == 2
+    runs = pd.read_csv(tmp_path / "cascade-runs.csv")
+    assert len(runs) == 16
+    assert not runs.duplicated(["seed", "catch", "epsilon", "method"]).any()
+    assert all(row["frontier_only_runs"] <= 2 for row in result["summary"])
+
+
 def test_failed_cascade_rerun_preserves_previous_report(tmp_path, monkeypatch):
     output = tmp_path / "run"
     output.mkdir()
@@ -106,6 +135,20 @@ def test_cli(tmp_path, capsys):
     main(["cascade", "--input", str(tmp_path / "o.jsonl"), "--frontier", "frontier",
           "--output", str(tmp_path / "out"), "--seeds", "2", "--epsilon", "0.02", "--catch", "1.0"])
     assert "Report:" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", [
+    ["--epsilon", "0.02", "2e-2"],
+    ["--catch", "1", "1.0"],
+    ["--seeds", "0"],
+])
+def test_cli_rejects_invalid_sweep_before_reading_outcomes(tmp_path, capsys, option):
+    with pytest.raises(SystemExit) as error:
+        main(["cascade", "--input", str(tmp_path / "missing.jsonl"), "--frontier", "frontier",
+              "--output", str(tmp_path / "out"), *option])
+    assert error.value.code == 2
+    assert option[0] in capsys.readouterr().err
+    assert not (tmp_path / "out").exists()
 
 
 def test_observed_checks_drive_escalation():
@@ -170,7 +213,7 @@ def test_measured_checks_input(tmp_path):
     frame = synthetic_fixture(n_tasks=150, seed=7)
     checks = frame[["task_id", "model"]].assign(passed=frame.success.astype(bool))
     result = run_cascade_experiment(frame, "frontier", tmp_path, checks=checks, seeds=range(2),
-                                    epsilons=(0.02,))
+                                    epsilons=(0.02,), catches=(1, 1))  # measured checks replace simulated catches
     assert {row["catch"] for row in result["summary"]} == {"measured"}
     assert result["check_mode"] == "measured"
     assert result["check_coverage"]["known_checks"] == len(frame)

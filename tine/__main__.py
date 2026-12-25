@@ -75,7 +75,8 @@ def main(argv=None):
     cascade.add_argument("--epsilon", type=float, nargs="+", default=[0.02, 0.01, 0.005])
     cascade.add_argument("--catch", type=float, nargs="+", default=[1.0, 0.95, 0.9],
                          help="Assumed share of wrong answers the check catches")
-    cascade.add_argument("--seeds", type=int, default=10)
+    cascade.add_argument("--seeds", type=int, default=10,
+                         help="Number of seeds to try, starting at 0 (default 10)")
     cascade.add_argument("--checks", type=Path, help="Measured check results CSV (task_id, model, passed)")
     cascade.add_argument("--fractions", type=float, nargs=3, metavar=("CHOOSE", "CERTIFY", "TEST"),
                          help="Task shares when no gate or response check is fitted (default 0.4 0.3 0.3)")
@@ -163,6 +164,15 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == "serve" and args.shutdown_seconds < 1:
         parser.error("--shutdown-seconds must be at least 1")
+    if args.command == "cascade":
+        from tine.cascade import sweep_probabilities
+
+        if args.seeds < 1:
+            parser.error("--seeds must be at least 1")
+        try:
+            sweep_probabilities(args.epsilon, args.catch, measured=args.checks is not None)
+        except ValueError as error:
+            parser.error(str(error))
     if args.command in {"run", "demo"}:
         from tine.data import read_outcomes, synthetic_fixture
         from tine.pipeline import run_experiment

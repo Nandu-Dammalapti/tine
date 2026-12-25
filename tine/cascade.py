@@ -308,6 +308,17 @@ def checks_matrix(checks: pd.DataFrame, tasks: pd.DataFrame, models) -> np.ndarr
     return prepare_checks(checks, tasks, models)[0]
 
 
+def sweep_probabilities(epsilons, catches, *, measured: bool):
+    """Normalize the sweep before checking which settings would repeat a run."""
+    epsilons = tuple(_probability(value, "epsilon") for value in epsilons)
+    catches = tuple(_probability(value, "catch") for value in catches)
+    if len(set(epsilons)) != len(epsilons):
+        raise ValueError("--epsilon values must be unique")
+    if not measured and len(set(catches)) != len(catches):
+        raise ValueError("--catch values must be unique")
+    return epsilons, catches
+
+
 def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01, 0.005),
                            catches=(1.0, 0.95, 0.9), checks: pd.DataFrame | None = None,
                            seeds=range(10), fractions=(0.4, 0.3, 0.3), delta: float = 0.05,
@@ -327,6 +338,8 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
     ``catch_rates`` (model name -> rate, every non-frontier model) adds a simulated
     setting reported as catch "per-model": each model's wrong answers are caught at
     its own rate, independently of the task.
+    Seeds, epsilons and active numeric catch settings must each be unique so
+    each split contributes once per setting and method to the summary.
     Writes cascade-runs.csv, cascade-summary.csv, cascade-summary.json, report.md.
 
     With ``gate_method`` (a router predictor) or ``response_check``, each seed
@@ -372,9 +385,10 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
     response_thresholds = tuple(_probability(value, "response threshold") for value in response_thresholds)
     if response_check and not response_thresholds:
         raise ValueError("A response check requires at least one threshold")
-    epsilons = tuple(_probability(value, "epsilon") for value in epsilons)
-    catches = tuple(_probability(value, "catch") for value in catches)
+    epsilons, catches = sweep_probabilities(epsilons, catches, measured=checks is not None)
     seeds = [_integer(value, "seed") for value in seeds]
+    if len(set(seeds)) != len(seeds):
+        raise ValueError("Each seed must be unique")
     delta = _probability(delta, "delta", open_interval=True)
     max_length = _integer(max_length, "max_length", minimum=1)
     top_k = _integer(top_k, "top_k", minimum=1)
@@ -407,7 +421,6 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
             raise ValueError(f"catch_rates lack models: {missing}")
         # The frontier's answer is final, so its check is never consulted.
         model_catches = [_probability(catch_rates.get(model, 1.0), "catch rate") for model in models]
-    seeds = list(seeds)
     runs, response_aucs = [], []
     for seed in seeds:
         part = np.random.default_rng(seed).choice(parts, size=len(tasks), p=list(fractions))
@@ -504,7 +517,8 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
                .reset_index())
     result = {"frontier": frontier, "models": models, "complete_tasks": len(tasks),
               "synthetic": synthetic,
-              "excluded_tasks": len(excluded), "seeds": len(seeds), "fractions": list(fractions),
+              "excluded_tasks": len(excluded), "fractions": list(fractions),
+              "seeds": len(seeds), "seed_values": seeds,
               "delta": delta, "check_mode": "measured" if measured is not None else "simulated",
               "shortlist": shortlist,
               "check_coverage": coverage,
