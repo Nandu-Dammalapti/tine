@@ -190,17 +190,14 @@ def main(argv=None):
                           "models": sorted(frame.model.unique()), "output": str(args.output)}, indent=2))
     elif args.command == "cascade":
         from tine.cascade import run_cascade_experiment
-        from tine.checks import read_checks
+        from tine.checks import read_catch_rates, read_checks
         from tine.data import read_outcomes
 
         checks = read_checks(args.checks) if args.checks else None
-        catch_rates = None
-        if args.catch_rates:
-            import pandas as pd
-            rates = pd.read_csv(args.catch_rates, dtype={"model": str}, keep_default_na=False)
-            if not {"model", "catch_rate"} <= set(rates.columns) or rates.model.duplicated().any():
-                raise SystemExit("--catch-rates needs model and catch_rate columns, one row per model")
-            catch_rates = dict(zip(rates.model, rates.catch_rate.astype(float)))
+        try:
+            catch_rates = read_catch_rates(args.catch_rates) if args.catch_rates else None
+        except ValueError as error:
+            parser.error(f"--catch-rates {error}")
         result = run_cascade_experiment(read_outcomes(args.input), args.frontier, args.output,
                                         epsilons=args.epsilon, catches=args.catch, checks=checks,
                                         delta=args.delta, seeds=range(args.seeds),

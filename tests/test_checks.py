@@ -2,11 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tine.checks import check_matches, prepare_checks, read_checks
+from tine.checks import check_matches, prepare_checks, read_catch_rates, read_checks
 
 
 def tasks():
     return pd.DataFrame({"tenant": ["team-a", "team-a"], "task_id": ["NA", "001"]})
+
+
+def test_catch_rates_preserve_literal_model_names_and_numeric_limits(tmp_path):
+    path = tmp_path / "rates.csv"
+    path.write_text('\ufeffmodel,catch_rate,notes\nNA,0,a\n001,1,b\n"model,v2",8e-1,c\n')
+    assert read_catch_rates(path) == {"NA": 0.0, "001": 1.0, "model,v2": 0.8}
 
 
 def test_check_csv_preserves_identifiers_and_nullable_numeric_labels(tmp_path):
