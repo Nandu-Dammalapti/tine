@@ -525,6 +525,9 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
               "cost_scope": "Recorded model-generation costs only; check execution costs are excluded.",
               "certification_scope": "Per seed/epsilon/check setting under IID assumptions; not simultaneous across this sweep. Simulated checks certify only the assumed check process.",
               "summary": summary.astype(object).where(summary.notna(), None).to_dict(orient="records")}
+    if model_catches is not None:
+        result["catch_rates"] = {model: rate for model, rate in zip(models, model_catches, strict=True)
+                                 if model != frontier}
     table = summary.round(4)
     report = "\n".join([
         "# Tine escalation-chain experiment", "",

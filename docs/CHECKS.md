@@ -63,11 +63,16 @@ features or the fixed embeddings given by `--gate-embeddings` (the NPZ format of
 tasks. These parts are smaller than in an ungated run: do not compare the two
 runs' numbers directly.
 
-`--catch-rates RATES.csv` (columns `model`, `catch_rate`, every non-frontier model)
-adds a simulated `per-model` setting where each model's wrong answers are caught at
-its own rate. The rate is applied independently of the task, so it cannot show
-whether a check and the predictor miss the same answers. Use per-answer `--checks`
-for that. It cannot be combined with `--checks`.
+`--catch-rates RATES.csv` adds a simulated `per-model` setting. Supply one row
+per non-frontier model with its exact, nonempty `model` name and a numeric
+`catch_rate` from 0 to 1 inclusive. For example, `cheap,0.8` means the check
+catches 80% of that model's wrong answers in expectation. Duplicate columns,
+uneven rows, repeated model names and boolean rates are rejected.
+`cascade-summary.json` records the rates used for non-frontier models in `catch_rates`.
+
+The simulation applies each rate independently of the task, so it cannot show
+whether a check and the predictor miss the same answers. Use per-answer
+`--checks` for that. The two options cannot be combined.
 
 ## Agreement check
 

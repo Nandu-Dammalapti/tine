@@ -273,7 +273,45 @@ def test_gate_cli(tmp_path, capsys):
     assert "gated_certified" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("csv", [
+    "model,catch_rate,catch_rate\ncheap,1,0\nmid,1,0\n",
+    "model,catch_rate\nextra,cheap,1\nextra,mid,1\n",
+    "model,catch_rate\ncheap,True\nmid,False\n",
+    "model,catch_rate\ncheap,1\nmid,0\ncheap,0\n",
+    "model,catch_rate\ncheap,1\nmid,0\n  ,0\n",
+    "model,catch_rate\ncheap,1\nmid\n",
+    "model,catch_rate\ncheap,1\nmid,\n",
+    "model,catch_rate\ncheap,1\nmid,NaN\n",
+    "model,catch_rate\ncheap,1\nmid,inf\n",
+    'model,catch_rate\ncheap,1\nmid,"0.8\n',
+    "model,catch_rate\ncheap,1\nmid,1.01\n",
+    "model,catch_rate\ncheap,1\nmid,-0.1\n",
+    "model,catch_rate\n",
+    "model,rate\ncheap,1\nmid,1\n",
+])
+def test_invalid_catch_rates_leave_previous_run_intact(tmp_path, capsys, csv):
+    from tine.data import write_outcomes
+
+    source = tmp_path / "outcomes.jsonl"
+    write_outcomes(synthetic_fixture(n_tasks=100), source)
+    rates = tmp_path / "rates.csv"
+    rates.write_text(csv)
+    output = tmp_path / "run"
+    output.mkdir()
+    summary = output / "cascade-summary.json"
+    summary.write_text("{}")
+    with pytest.raises(SystemExit) as error:
+        main(["cascade", "--input", str(source), "--frontier", "frontier", "--output", str(output),
+              "--seeds", "1", "--epsilon", "0.04", "--catch", "0.8", "--catch-rates", str(rates)])
+    assert error.value.code == 2
+    assert "--catch-rates" in capsys.readouterr().err
+    assert summary.read_text() == "{}"
+    assert list(output.iterdir()) == [summary]
+
+
 def test_per_model_catch_rates(tmp_path):
+    import json
+
     rng = np.random.default_rng(0)
     passes = simulated_passes(np.zeros((4000, 2), dtype=bool), [1.0, 0.25], rng)
     assert not passes[:, 0].any() and 0.7 < passes[:, 1].mean() < 0.8
@@ -282,18 +320,21 @@ def test_per_model_catch_rates(tmp_path):
     frame = synthetic_fixture(n_tasks=200, seed=5)
     rates = {model: 1.0 for model in frame.model.unique() if model != "frontier"}
     result = run_cascade_experiment(frame, "frontier", tmp_path, seeds=range(2), epsilons=(0.02,),
-                                    catches=(), catch_rates=rates)
+                                    catches=(), catch_rates={**rates, "unused": 0.6, "frontier": 0.2})
+    assert result["catch_rates"] == rates
     assert {row["catch"] for row in result["summary"]} == {"per-model"}
     assert all(row["degradation_max"] == 0 for row in result["summary"])
     with pytest.raises(ValueError, match="lack models"):
         run_cascade_experiment(frame, "frontier", tmp_path, catch_rates={"cheap": 0.5})
-    pd.DataFrame({"model": list(rates), "catch_rate": 0.9}).to_csv(tmp_path / "rates.csv", index=False)
+    (tmp_path / "rates.csv").write_text("model,catch_rate\nmid,0.9\ncheap,0.8\n")
     from tine.data import write_outcomes
     write_outcomes(frame, tmp_path / "o.jsonl")
     main(["cascade", "--input", str(tmp_path / "o.jsonl"), "--frontier", "frontier", "--seeds", "1",
           "--output", str(tmp_path / "out"), "--epsilon", "0.02", "--catch", "1.0",
           "--catch-rates", str(tmp_path / "rates.csv")])
     assert set(pd.read_csv(tmp_path / "out" / "cascade-summary.csv")["catch"]) == {"1.0", "per-model"}
+    summary = json.loads((tmp_path / "out" / "cascade-summary.json").read_text())
+    assert summary["catch_rates"] == {"cheap": 0.8, "mid": 0.9}
 
 
 def test_gate_can_use_supplied_embeddings(tmp_path):
