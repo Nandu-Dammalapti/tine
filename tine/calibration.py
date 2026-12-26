@@ -277,6 +277,7 @@ def evaluate(choice_indices, outcomes, observed_costs, frontier_index: int) -> d
     accuracy = float(selected_success.mean()) if n else None
     frontier_accuracy = float(frontier_success.mean()) if n else None
     degradation_count = int(np.count_nonzero(frontier_success & ~selected_success))
+    gain_count = int(np.count_nonzero(~frontier_success & selected_success))
     oracle_costs = np.where(outcomes, observed_costs, np.inf)
     oracle_choices = np.argmin(oracle_costs, axis=1)
     oracle_choices[~outcomes.any(axis=1)] = frontier_index
@@ -287,9 +288,12 @@ def evaluate(choice_indices, outcomes, observed_costs, frontier_index: int) -> d
         "successes": completed,
         "accuracy": accuracy,
         "frontier_accuracy": frontier_accuracy,
-        "quality_loss": frontier_accuracy - accuracy if n else None,
+        # Divide once so a loss exactly at epsilon does not round above it.
+        "quality_loss": (degradation_count - gain_count) / n if n else None,
         "degradations": degradation_count,
         "degradation_rate": degradation_count / n if n else None,
+        "gains": gain_count,
+        "gain_rate": gain_count / n if n else None,
         "total_cost_usd": cost,
         "mean_cost_usd": cost / n if n else None,
         "cost_per_completed_task_usd": cost / completed if completed else None,
