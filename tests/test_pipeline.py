@@ -1,4 +1,6 @@
 import json
+from io import BytesIO
+from zipfile import ZipFile
 
 import numpy as np
 import pandas as pd
@@ -55,6 +57,54 @@ def test_embeddings_require_real_numeric_vectors(tmp_path, vectors):
     np.savez(path, tenants=["a"], task_ids=["x"], prompt_hashes=[prompt_hash("hello")], embeddings=vectors)
     with pytest.raises(ValueError, match="real numeric"):
         load_embeddings(path, tasks)
+
+
+@pytest.mark.parametrize("name", ["tenants", "task_ids", "prompt_hashes", "embeddings"])
+def test_embedding_archive_requires_each_array_exactly_once(tmp_path, name):
+    tasks = pd.DataFrame([{"tenant": "a", "task_id": "x", "prompt": "hello"}])
+    path = tmp_path / "features.npz"
+    fields = dict(tenants=["a"], task_ids=["x"], prompt_hashes=[prompt_hash("hello")],
+                  embeddings=[[1.0, 2.0]])
+    value = fields.pop(name)
+    np.savez_compressed(path, **fields)
+    with pytest.raises(ValueError, match=name):
+        load_embeddings(path, tasks)
+
+    data = BytesIO()
+    np.save(data, value)
+    with ZipFile(path, "a") as archive:
+        archive.writestr(name + ".npy", data.getvalue())
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr(name + ".npy", data.getvalue())
+    with pytest.raises(ValueError, match=name):
+        load_embeddings(path, tasks)
+
+
+def test_embedding_archive_rejects_conflicting_alias_and_non_array_members(tmp_path):
+    tasks = pd.DataFrame([{"tenant": "a", "task_id": "x", "prompt": "hello"}])
+    path = tmp_path / "features.npz"
+    metadata = dict(tenants=["a"], task_ids=["x"], prompt_hashes=[prompt_hash("hello")])
+    np.savez_compressed(path, **metadata, embeddings=[[1, 2]], version=[1])
+    assert load_embeddings(path, tasks)[("a", "x")].tolist() == [1, 2]
+    other = BytesIO()
+    np.save(other, [[8, 9]])
+    with ZipFile(path, "a") as archive:
+        archive.writestr("embeddings", other.getvalue())
+    with pytest.raises(ValueError, match="embeddings"):
+        load_embeddings(path, tasks)
+
+    np.savez(path, **metadata)
+    with ZipFile(path, "a") as archive:
+        archive.writestr("embeddings.npy", b"not an array")
+    with pytest.raises(ValueError, match="embeddings"):
+        load_embeddings(path, tasks)
+
+
+def test_embedding_archive_rejects_standalone_array(tmp_path):
+    path = tmp_path / "features.npy"
+    np.save(path, [[1, 2]])
+    with pytest.raises(ValueError, match="NPZ"):
+        load_embeddings(path, pd.DataFrame([{"tenant": "a", "task_id": "x", "prompt": "hello"}]))
 
 
 def test_embedding_metadata_shape_is_checked_before_lookup(tmp_path):
