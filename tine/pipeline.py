@@ -123,14 +123,28 @@ def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42):
     }
 
 
+def _embedding_array(archive, name: str) -> np.ndarray:
+    # NumPy resolves both "name" and "name.npy" under the same lookup key.
+    # Check the full member list before indexing can hide a conflicting copy.
+    if archive.files.count(name) != 1:
+        raise ValueError(f"Embedding NPZ must contain exactly one {name} array")
+    values = archive[name]
+    if not isinstance(values, np.ndarray):
+        raise ValueError(f"Embedding NPZ member {name} must be a NumPy array")
+    return values
+
+
 def load_embeddings(path: str | Path, tasks: pd.DataFrame) -> dict:
     """Load data-only NPZ; bind every vector to tenant/task and prompt digest."""
     required = {(str(row.tenant), str(row.task_id)) for row in tasks.itertuples()}
-    with np.load(path, allow_pickle=False) as blob:
-        tenants = blob["tenants"].astype(str)
-        ids = blob["task_ids"].astype(str)
-        hashes = blob["prompt_hashes"].astype(str)
-        vectors = blob["embeddings"]
+    blob = np.load(path, allow_pickle=False)
+    if not isinstance(blob, np.lib.npyio.NpzFile):
+        raise ValueError("Expected an NPZ archive of embedding arrays")
+    with blob:
+        tenants = _embedding_array(blob, "tenants").astype(str)
+        ids = _embedding_array(blob, "task_ids").astype(str)
+        hashes = _embedding_array(blob, "prompt_hashes").astype(str)
+        vectors = _embedding_array(blob, "embeddings")
         if any(values.ndim != 1 for values in (tenants, ids, hashes)):
             raise ValueError("Embedding metadata must contain one-dimensional arrays")
         if (vectors.ndim != 2 or vectors.dtype.kind not in "iuf"
