@@ -42,9 +42,15 @@ def prompt_hash(prompt: str) -> str:
 def split_tasks(tasks: pd.DataFrame, seed: int = 42) -> pd.DataFrame:
     """Group identical prompts within a tenant, including different task IDs."""
     tasks = tasks.copy()
+    if not all(isinstance(tenant, str) and tenant.strip() for tenant in tasks["tenant"]):
+        raise ValueError("tenant must contain nonempty strings")
+    # Concatenated tenant tables can share row labels. Use unique positions
+    # for assignment so one tenant cannot overwrite another tenant's split.
+    original_index = tasks.index
+    tasks.index = pd.RangeIndex(len(tasks))
     tasks["prompt_hash"] = tasks.prompt.map(prompt_hash)
     tasks["split"] = ""
-    for tenant, group in tasks.groupby("tenant", sort=True):
+    for tenant, group in tasks.groupby("tenant", sort=True, observed=True):
         hashes = sorted(group.prompt_hash.unique())
         if len(hashes) < 8:
             raise ValueError(f"Tenant {tenant!r} needs at least 8 distinct prompts for four disjoint splits")
@@ -59,6 +65,7 @@ def split_tasks(tasks: pd.DataFrame, seed: int = 42) -> pd.DataFrame:
             mapping.update(dict.fromkeys(hashes[offset:offset + count], name))
             offset += count
         tasks.loc[group.index, "split"] = group.prompt_hash.map(mapping)
+    tasks.index = original_index
     return tasks
 
 

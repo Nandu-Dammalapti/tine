@@ -137,6 +137,38 @@ def test_empty_threshold_grid_writes_frontier_fallback_report(tmp_path):
     assert (tmp_path / "cost-quality.png").is_file()
 
 
+@pytest.mark.parametrize("index_kind", ["overlap", "repeated", "named"])
+def test_task_splits_match_independent_tenants_with_reused_row_labels(index_kind):
+    frames = [
+        pd.DataFrame({"tenant": tenant, "task_id": [str(i) for i in range(16)],
+                      "prompt": [f"{tenant} question {i % 12}" for i in range(16)]})
+        for tenant in ("a", "b")
+    ]
+    combined = pd.concat(frames)
+    expected = pd.concat([split_tasks(frame) for frame in frames])
+    if index_kind == "repeated":
+        combined.index = [1] * len(combined)
+    elif index_kind == "named":
+        combined.index = combined.index.rename("tenant")
+    expected.index = combined.index
+    before = combined.copy()
+    pd.testing.assert_frame_equal(split_tasks(combined), expected)
+    pd.testing.assert_frame_equal(combined, before)
+
+
+def test_task_splits_ignore_unused_tenant_categories():
+    tasks = pd.DataFrame({"tenant": pd.Categorical(["team"] * 12, categories=["team", "unused"]),
+                          "prompt": [f"case {i}" for i in range(12)]})
+    assert set(split_tasks(tasks).split) == {"train", "score_calibration", "risk_calibration", "test"}
+
+
+@pytest.mark.parametrize("missing", [None, "   "])
+def test_task_splits_reject_missing_tenant_instead_of_leaving_unassigned_rows(missing):
+    tasks = pd.DataFrame({"tenant": ["team"] * 12 + [missing] * 12, "prompt": [f"case {i}" for i in range(24)]})
+    with pytest.raises(ValueError, match="tenant"):
+        split_tasks(tasks)
+
+
 def test_insufficient_unique_prompts_refused():
     tasks = pd.DataFrame({"tenant": "x", "task_id": [str(i) for i in range(7)], "prompt": [str(i) for i in range(7)]})
     with pytest.raises(ValueError, match="at least 8"):
