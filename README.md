@@ -114,6 +114,8 @@ Use `python -m tine cascade` to evaluate try-cheap-first escalation policies on 
 
 `python -m tine combine-outcomes` can append fresh outcome files to an existing pool while preserving `source_task_type` and reporting every source. Missing source labels use another recorded label for the same tenant/task, or that row's current task type, before `--task-type` relabels the pool. Conflicting source labels for one task are rejected. Source names such as `NA` remain literal text when reloading CSV files.
 
+Use `--exclude-model openrouter` to exclude that exact model name. Repeat the flag for more names. The Python API accepts `exclude_models="openrouter"` or an iterable of names. Check `unmatched_exclusions` in the JSON report for names absent from every input. Explicit exclusions appear as `excluded_by_request` even when a model also lacks pricing or coverage. Models with zero cost on every row are dropped by default. Use `--keep-unpriced-models` only when treating them as free is appropriate.
+
 ## Prepare original coding tasks
 
 Use the task-only loader when preparing inputs for later model generation and grading. It preserves original splits and check code as text and omits reference solutions. Keep its output separate from graded model outcomes. MBPP here refers to the sanitized subset.

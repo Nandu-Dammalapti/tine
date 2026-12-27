@@ -309,6 +309,53 @@ def _outcomes(dataset, models, n_tasks, cost=0.01):
     ])
 
 
+def test_pool_excludes_a_single_model_name_literally():
+    from tine.data import combine_outcomes
+
+    rows = _outcomes("coding", ["openrouter", "o", "OpenRouter"], 2)
+    pooled, report = combine_outcomes([rows], exclude_models="openrouter")
+    assert set(pooled.model) == {"o", "OpenRouter"}
+    assert report["models_dropped"] == {"openrouter": "excluded_by_request"}
+    assert report["unmatched_exclusions"] == []
+
+
+@pytest.mark.parametrize("names", [None, 123, "", "  ", ["ok", None], [["nested"]], b"small"])
+def test_pool_rejects_invalid_model_exclusions(names):
+    from tine.data import combine_outcomes
+
+    with pytest.raises(ValueError, match="exclude_models"):
+        combine_outcomes([_outcomes("coding", ["big", "small"], 2)], exclude_models=names)
+
+
+@pytest.mark.parametrize("flag", ["false", "true", 0, 1, None])
+def test_pool_requires_boolean_unpriced_model_option(flag):
+    from tine.data import combine_outcomes
+
+    with pytest.raises(ValueError, match="keep_unpriced_models"):
+        combine_outcomes([_outcomes("coding", ["big", "unpriced"], 2)], keep_unpriced_models=flag)
+
+
+def test_pool_cli_reports_requested_and_unmatched_exclusions(tmp_path, capsys):
+    from tine.__main__ import main
+
+    first, second, output = (tmp_path / name for name in ("a.jsonl", "b.jsonl", "pool.jsonl"))
+    write_outcomes(_outcomes("a", ["big", "unpriced", "only-a"], 2), first)
+    write_outcomes(_outcomes("b", ["big", "unpriced"], 2), second)
+    args = ["combine-outcomes", "--input", str(first), str(second), "--output", str(output)]
+    main([*args, "--exclude-model", "unpriced", "--exclude-model", "only-a",
+          "--exclude-model", "typo", "--exclude-model", "typo"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["models_dropped"] == {"unpriced": "excluded_by_request", "only-a": "excluded_by_request"}
+    assert report["unmatched_exclusions"] == ["typo"]
+    assert set(read_outcomes(output).model) == {"big"}
+    previous = output.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main([*args, "--exclude-model", " "])
+    assert error.value.code == 2
+    assert "--exclude-model" in capsys.readouterr().err
+    assert output.read_bytes() == previous
+
+
 def test_combine_outcomes_pools_groups_and_drops_unusable_models(tmp_path):
     from tine.__main__ import main
     from tine.data import combine_outcomes
