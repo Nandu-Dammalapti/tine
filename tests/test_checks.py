@@ -90,6 +90,53 @@ def test_multitenant_evidence_requires_separate_experiments():
         prepare_checks(checks, mixed, ["cheap"])
 
 
+@pytest.mark.parametrize("align", [prepare_checks, check_matches])
+@pytest.mark.parametrize("column,values", [
+    ("tenant", ["team-a", None]),
+    ("tenant", [None, "team-a"]),
+    ("tenant", [" ", " "]),
+    ("task_id", ["NA", None]),
+    ("task_id", ["NA", " "]),
+    ("task_id", [1, 2]),
+])
+def test_alignment_rejects_ambiguous_task_identities(align, column, values):
+    checks = tasks().assign(model="cheap", passed=False, matches_frontier=False)
+    target = tasks()
+    target[column] = values
+    with pytest.raises(ValueError, match=column):
+        align(checks, target, ["cheap"])
+
+
+@pytest.mark.parametrize("align", [prepare_checks, check_matches])
+@pytest.mark.parametrize("models", [[], ["cheap", None], [" "], ["cheap", "cheap"], "cheap", {"a", "b"}])
+def test_alignment_needs_distinct_ordered_model_names(align, models):
+    checks = tasks().assign(model="cheap", passed=False, matches_frontier=False)
+    with pytest.raises(ValueError, match="model"):
+        align(checks, tasks(), models)
+
+
+def test_alignment_requires_unambiguous_task_columns():
+    checks = tasks().assign(model="cheap", passed=False)
+    for target in (tasks().drop(columns="tenant"), pd.concat([tasks(), tasks()], axis=1)):
+        with pytest.raises(ValueError, match="unique columns"):
+            prepare_checks(checks, target, ["cheap"])
+
+
+def test_alignment_uses_only_observed_labels_and_keeps_requested_order():
+    checks = tasks().assign(
+        model="cheap",
+        passed=pd.Categorical(["false", "true"], categories=["true", "false", "unused"]),
+        matches_frontier=pd.Categorical(["true", None], categories=["true", "unused"]),
+    ).astype({"model": "category", "tenant": "category", "task_id": "category"})
+    target = tasks().iloc[::-1]
+    models = ["other", "cheap"]
+    passes, report = prepare_checks(checks, target, iter(models))
+    assert passes.tolist() == [[True, True], [True, False]]
+    assert list(report["per_model"]) == models
+    assert report["known_checks"] == report["unknown_checks"] == 2
+    assert check_matches(checks, target, iter(models)).tolist() == [[None, None], [None, True]]
+
+
 def test_check_matches_reads_the_optional_column_for_the_same_rows_and_keeps_unknowns_apart():
     frame = pd.DataFrame({"tenant": ["team-a", "team-a", "team-a", "team-b"], "task_id": ["NA", "001", "NA", "001"],
                           "model": ["cheap", "cheap", "other", "cheap"], "passed": [True, False, True, True],

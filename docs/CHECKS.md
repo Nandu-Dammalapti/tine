@@ -18,6 +18,12 @@ Invalid labels and duplicate tenant/task/model rows are rejected. Select a singl
 check run explicitly instead of pooling retries or contradictory results.
 Task and model names are read literally, including IDs such as `NA` and `001`.
 
+When calling `prepare_checks` or `check_matches` from Python, supply a task table
+with one nonempty tenant name repeated on every row and a unique text `task_id`
+for each task. Pass the model names in the same order as the outcome matrix
+columns. Missing identifiers are errors. A missing measurement for a valid
+task and model is still recorded as unknown.
+
 `cascade-summary.json` records `check_mode`, `check_coverage`, `cost_scope`, and
 `certification_scope`. Coverage distinguishes known measurements from missing or
 unknown results, including counts per model. Identity matching cannot establish
