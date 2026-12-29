@@ -267,6 +267,10 @@ def certify_gated_chain(chains, taus, choose, certify, frontier_index: int, *,
 def certify_policies(chains, variants, frontier_index: int, *, epsilon: float, delta: float):
     """The fixed-sequence test of ``certify_chain`` over every chain in every variant.
 
+    Each split must have identical outcome matrices across variants. Callers
+    must still ensure consistent task and model order and disjoint splits,
+    since the matrices carry no IDs.
+
     ``variants`` lists (label, choose, certify), where ``choose`` and ``certify`` are
     (outcomes, costs, passes, eligible) on disjoint tasks: the same tasks in every
     variant, with that variant's check results and gate decisions. Nothing in a
@@ -279,7 +283,18 @@ def certify_policies(chains, variants, frontier_index: int, *, epsilon: float, d
     variants = list(variants)
     if not variants:
         raise ValueError("Require at least one policy variant")
-    for _, choose, certify in variants:
+    # Validate before filtering on choose or stopping at a failed bound.
+    for index, (_, choose, certify) in enumerate(variants):
+        chosen, _, _ = _matrices(*choose[:2], frontier_index)
+        held_out, _, _ = _matrices(*certify[:2], frontier_index)
+        if chosen.shape[1] != held_out.shape[1]:
+            raise ValueError("choose and certify must have the same number of model columns")
+        if index == 0:
+            reference_choose, reference_certify = chosen, held_out
+        elif not np.array_equal(chosen, reference_choose):
+            raise ValueError("choose outcomes must match across policy variants")
+        elif not np.array_equal(held_out, reference_certify):
+            raise ValueError("certify outcomes must match across policy variants")
         if choose[2] is None or certify[2] is None:
             raise ValueError("Certification requires explicit check results for both choose and certify tasks")
     scored = [(chain, index, chain_metrics(chain, *choose[:2], frontier_index, passes=choose[2],

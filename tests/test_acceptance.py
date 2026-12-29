@@ -97,6 +97,43 @@ def test_empty_model_fit_is_rejected_and_failed_refit_disables_prediction():
         check.predict_scores(*token_data(20)[1:])
 
 
+def _policy_part(n, models=2):
+    outcomes = np.ones((n, models), dtype=bool)
+    costs = np.ones((n, models))
+    costs[:, 1] = 10.0
+    return outcomes, costs, outcomes.copy(), None
+
+
+@pytest.mark.parametrize("partition", ["choose", "certify"])
+@pytest.mark.parametrize("change", ["extra_rows", "different_outcome"])
+def test_certification_rejects_inconsistent_variant_evidence(partition, change):
+    choose, certify = _policy_part(40), _policy_part(20)
+    other = {"choose": _policy_part(40), "certify": _policy_part(20)}
+    if change == "extra_rows":
+        # With no errors, 200 tasks can certify at 2% while 20 cannot.
+        other[partition] = _policy_part(200)
+    else:
+        other[partition][0][0, 1] = False
+    variants = [("other", other["choose"], other["certify"]), ("reference", choose, certify)]
+    with pytest.raises(ValueError, match=rf"{partition} outcomes"):
+        certify_policies([[0]], variants, 1, epsilon=0.02, delta=0.05)
+
+
+def test_certification_requires_matching_model_counts_across_partitions():
+    variants = [("one", _policy_part(40), _policy_part(200, models=3))]
+    with pytest.raises(ValueError, match="model columns"):
+        certify_policies([[0]], variants, 1, epsilon=0.02, delta=0.05)
+
+
+def test_certification_accepts_copied_outcomes_and_variant_specific_gates():
+    choose, certify = _policy_part(40), _policy_part(200)
+    gated = ("skip", (*choose[:3], np.zeros_like(choose[0])),
+             (*certify[:3], np.zeros_like(certify[0])))
+    variants = [gated, ("try", _policy_part(40), _policy_part(200))]
+    chain, label, bound = certify_policies([[0]], variants, 1, epsilon=0.02, delta=0.05)
+    assert chain == [0] and label == "try" and bound <= 0.02
+
+
 def test_certified_search_picks_the_variant_that_holds_on_the_certify_part():
     n = 400
     outcomes = np.ones((n, 2), dtype=bool)
