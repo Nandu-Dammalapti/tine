@@ -304,6 +304,7 @@ def test_an_unfinished_judge_reply_escalates_and_the_ledger_row_keeps_what_the_j
         assert response.headers["x-tine-route"] == "frontier" and row["routing_cost_usd"] is None
         check = row["checks"][0]
         assert check["cost_usd"] is None and check["known_cost_usd"] == 0.01 and check["reason"] == UNFINISHED
+        assert row["partial_routing_cost_usd"] == pytest.approx(0.02)  # coder plus webhook
         assert check["steps"][-1] == {"type": "judge", "passed": False, "cost_usd": None, "reason": UNFINISHED}
     # A finished reply with a thinking block in front, as real judges send, still approves.
     seen = []
@@ -627,14 +628,20 @@ def test_no_baseline_header_without_an_estimate():
     assert "x-tine-baseline" not in response.headers and row["baseline_estimated"] == 0
 
 
-def test_a_frontier_that_cannot_be_reached_still_records_what_routing_spent():
+@pytest.mark.parametrize("missing_price", [False, True])
+def test_a_frontier_that_cannot_be_reached_still_records_what_routing_spent(missing_price):
     def handler(request):
         model = json.loads(request.content)["model"]
         if model == "frontier":
             raise httpx.ConnectError("no route", request=request)
         return httpx.Response(200, json=chat({"small-a": "41", "small-b": "42"}[model]))
-    response, row = ask(config(route_policies={"a": {"openai": AGREE}}), handler)
-    assert response.status_code == 502 and row["routing_cost_usd"] == pytest.approx(0.006)
+    prices = dict(PRICES)
+    if missing_price:
+        del prices["openai:small-b"]
+    response, row = ask(config(route_policies={"a": {"openai": AGREE}}, prices=prices), handler)
+    assert response.status_code == 502
+    assert row["routing_cost_usd"] == (None if missing_price else pytest.approx(0.006))
+    assert row["partial_routing_cost_usd"] == (pytest.approx(0.002) if missing_price else None)
 
 
 def test_a_stalled_stage_gives_way_to_the_frontier_at_the_route_deadline():
@@ -1234,10 +1241,29 @@ def test_the_holdout_estimate_reaches_the_savings_endpoint_with_its_interval(mon
 
 
 
+def test_unpriced_served_answer_keeps_the_second_opinion_in_known_spend():
+    prices = {key: value for key, value in PRICES.items() if key != "openai:small-a"}
+    routed = config(route_policies={"a": {"openai": AGREE}}, prices=prices)
+    _, rows, savings, _ = run_many(routed, world(AGREEING, []), [QUESTION])
+    assert rows[0]["model"] == "small-a" and rows[0]["cost_usd"] is None
+    assert rows[0]["routing_cost_usd"] is None
+    assert savings["known_cost_total_usd"] == pytest.approx(0.004)
+    assert savings["unknown_cost_requests"] == 1
+
+
+def test_outcome_cannot_erase_known_routing_spend_after_escalation():
+    routed = config(route_policies={"a": {"openai": AGREE}})
+    _, _, savings, patched = run_many(routed, world(AGREEING, [], down={"small-b"}), [QUESTION],
+                                      patch={"success": True, "routing_cost_usd": 0.0})
+    assert patched.status_code == 409 and "routing" in patched.json()["detail"]
+    assert savings["verified_successes"] == 0
+    assert savings["known_cost_total_usd"] == pytest.approx(0.202)
+
+
 def test_routed_escalations_with_an_unknown_routing_cost_stay_in_the_holdout_estimate(monkeypatch):
     """On hard requests small-b answers 503, so the routing cost is unknown and the
     frontier answers ($0.20). Left out, they would leave only the $0.006 easy requests
-    and report a 97% saving; counted at their known part, the saving is at most 48.5%."""
+    and report a 97% saving. Counting both small-a and the frontier caps savings at 48%."""
     from tine.shadow import sampled
 
     held, routed = [], []
@@ -1260,8 +1286,10 @@ def test_routed_escalations_with_an_unknown_routing_cost_stay_in_the_holdout_est
     estimate = savings["holdout_estimate"]
     assert estimate["routed_requests"] == 15 and estimate["routed_unknown_cost_requests"] == 15
     assert estimate["saving_is_upper_limit"] is True
-    assert estimate["routed_mean_cost_usd"] == pytest.approx((15 * 0.006 + 15 * 0.2) / 30)
-    assert estimate["saving_fraction"] == pytest.approx(0.485)
+    assert estimate["routed_mean_cost_usd"] == pytest.approx((15 * 0.006 + 15 * 0.202) / 30)
+    assert estimate["saving_fraction"] == pytest.approx(0.48)
+    # On easy requests small-a serves the answer. Only on escalation is it routing spend.
+    assert savings["known_routing_cost_total_usd"] == pytest.approx(15 * 0.004 + 15 * 0.002)
 
 
 def test_the_caller_cannot_set_the_costs_of_a_request_in_the_holdout_comparison():

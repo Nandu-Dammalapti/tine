@@ -129,6 +129,22 @@ other requests the caller may replace either cost: nothing verified rests on the
 supplied by the caller is read from the outcome history, so a cost set before that history existed
 counts as the proxy's.
 
+### Partially priced routes
+
+When a route policy incurs charges but some prices are missing, the ledger keeps
+the measured portion in `partial_routing_cost_usd`. For example, if a $0.002
+model call succeeds, a second call fails without usage, and the frontier costs
+$0.20, known spend is $0.202. The routing total stays unknown. The holdout
+comparison uses $0.202 as a lower bound on spend, and verified savings exclude
+the request until all required costs and the outcome are known.
+
+For requests that allow cost updates, supply the **full** routing total in
+`routing_cost_usd`. It replaces the partial amount in reports. A total below
+the recorded charges returns HTTP 409 and leaves the entire update unapplied.
+Clearing a caller-supplied total restores the partial amount in known spend.
+Older rows retain their original costs because the ledger cannot reconstruct
+missing charges.
+
 ### Measuring the saving under live routing
 
 Under live routing the proxy calls the frontier only for requests that escalated to it, and those

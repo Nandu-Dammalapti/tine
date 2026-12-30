@@ -32,7 +32,9 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
 from starlette.background import BackgroundTask
 
-from .ledger import MAX_TOKEN_COUNT, HoldoutCostError, Ledger, MeasuredBaselineError, MeasuredCostError
+from .ledger import (
+    MAX_TOKEN_COUNT, HoldoutCostError, Ledger, MeasuredBaselineError, MeasuredCostError, PartialRoutingCostError,
+)
 from .policy import FREEZE_EDITED, answer_mode, freeze_state, policy_costs, run_stages_async
 from .runtime_checks import build_checks, token_variables, validate_checks
 from .shadow import (
@@ -790,6 +792,9 @@ def create_app(
         except MeasuredBaselineError:
             raise HTTPException(status_code=409, detail="The proxy measured this request's baseline cost; "
                                                         "it cannot be replaced") from None
+        except PartialRoutingCostError:
+            raise HTTPException(status_code=409, detail="The routing total must include charges already "
+                                                        "recorded by the proxy") from None
         except MeasuredCostError:
             raise HTTPException(status_code=409, detail="The proxy measured this request's baseline cost and "
                                                         "recorded its costs; a recorded cost cannot be replaced") from None
@@ -1112,6 +1117,7 @@ def create_app(
         # Live routing: try the tenant's frozen policy before the frontier. Anything that
         # goes wrong here leaves the request on the ordinary frontier path below.
         routing_spent: float | None = None
+        partial_routing: float | None = None
         # The named checks the policy ran, for the ledger row: unknown unless its stages ran.
         routing_checks: list | None = None
         route = config.route_policies.get(identity, {}).get(provider)
@@ -1140,6 +1146,9 @@ def create_app(
                 routed = None
             if routed is not None:
                 routing_checks = routed["checks"]
+                routing_spent = costs["routing_cost_usd"]
+                if routing_spent is None and costs["known_routing_cost_usd"] > 0:
+                    partial_routing = costs["known_routing_cost_usd"]
                 if routed["accepted"]:
                     served, result = routed["served_by"], routed["result"]
                     answer_cost = costs["answer_cost_usd"]
@@ -1158,7 +1167,7 @@ def create_app(
                         response_body=result["payload"], upstream_status=200,
                         input_tokens=tokens["input_tokens"], output_tokens=tokens["output_tokens"],
                         cached_tokens=tokens["cached_tokens"], cost_usd=answer_cost,
-                        routing_cost_usd=costs["routing_cost_usd"],
+                        routing_cost_usd=routing_spent, partial_routing_cost_usd=partial_routing,
                         baseline_cost_usd=estimate, baseline_estimated=estimate is not None,
                         policy_sha256=policy_sha256, route_stage=routed["stage"], holdout=holdout,
                         checks=routing_checks,
@@ -1171,7 +1180,6 @@ def create_app(
                                  "x-tine-route": f"stage-{routed['stage']}",
                                  **({"x-tine-baseline": "estimated"} if estimate is not None else {}),
                                  "x-tine-ledger": "recorded" if recorded else "unavailable"})
-                routing_spent = costs["routing_cost_usd"]
 
         fallback = False
         response = None
@@ -1207,6 +1215,7 @@ def create_app(
             requested_model=requested, request_body=body, request_id=request_id,
             stream=stream, fallback_used=fallback, cache_context=cache_context, route_skip_reason=route_skip,
             holdout=holdout,
+            partial_routing_cost_usd=partial_routing,
             # A route policy ran and sent the request on to the frontier.
             **({"policy_sha256": policy_sha256, "route_stage": "frontier", "checks": routing_checks}
                if routing_ran else {}),
