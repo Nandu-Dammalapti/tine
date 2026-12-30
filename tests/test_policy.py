@@ -182,6 +182,30 @@ JUDGED = {"version": 1, "frontier": "big", "guarantee": {"certified": True, "eps
           "stages": [{"models": ["a"], "check": "tests+judge"}, {"models": ["b"], "check": "tests+judge"}]}
 
 
+@pytest.mark.parametrize("price", [1.0, None])
+def test_check_cannot_reprice_the_served_call(price):
+    call, _ = caller({"a": "patch"}, {"a": price})
+
+    def judge(result):
+        result["cost_usd"] = 2.0
+        return {"passed": True, "cost_usd": 0.01}
+
+    outcome = run_policy(JUDGED, call, checks={"tests+judge": judge})
+    assert outcome["answer_cost_usd"] == outcome["calls"][0]["cost_usd"] == price
+    assert outcome["known_routing_cost_usd"] == 0.01
+    assert outcome["routing_cost_usd"] == (None if price is None else 0.01)
+    assert outcome["unknown_cost_calls"] == int(price is None)
+
+
+def test_small_partial_check_cost_survives_a_large_answer_cost():
+    call, _ = caller({"a": "patch"}, {"a": 1_000_000.0})
+    outcome = run_policy(JUDGED, call, checks={"tests+judge": lambda result: {
+        "passed": True, "cost_usd": None, "known_cost_usd": 1e-11,
+    }})
+    assert outcome["routing_cost_usd"] is None
+    assert outcome["known_routing_cost_usd"] == 1e-11
+
+
 def test_a_named_check_decides_a_stage_and_its_cost_is_routing_cost():
     call, made = caller({"a": "patch-a", "b": "patch-b"}, {"a": 1.0, "b": 2.0, "big": 10.0})
     judged = []
