@@ -85,23 +85,33 @@ def clopper_pearson_lower(k: int, n: int, alpha: float) -> float:
 LOSSES = ("degradation", "net")
 
 
-def minimum_risk_tasks(epsilon: float, delta: float, comparisons: int) -> int | None:
-    """Smallest nonempty calibration set that can pass with zero degradations.
+def _bound_alpha(corrected_alpha: float, loss: str) -> float:
+    """Allocate each comparison's error budget across its one or two bounds."""
+    alpha = corrected_alpha / 2 if loss == "net" else corrected_alpha
+    if alpha == 0:
+        raise ValueError("corrected alpha underflows; reduce the hypothesis family")
+    return alpha
+
+
+def minimum_risk_tasks(epsilon: float, delta: float, comparisons: int, *, loss: str = "degradation") -> int | None:
+    """Smallest calibration set that can pass with zero degradations and zero gains.
 
     ``comparisons`` is the Bonferroni family (groups x methods); fixed-sequence
-    testing means the threshold grid size does not enter.
+    testing means the threshold grid size does not enter. For net loss, the
+    gain lower bound is zero in this scenario. Observed gains can allow a
+    smaller sample to pass.
     """
+    if loss not in LOSSES:
+        raise ValueError(f"loss must be one of {LOSSES}")
     epsilon = _probability(epsilon, "epsilon")
     delta = _probability(delta, "delta", open_interval=True)
     comparisons = _integer(comparisons, "comparisons", minimum=1)
-    alpha = delta / comparisons
-    if alpha == 0:
-        raise ValueError("corrected alpha underflows; reduce the hypothesis family")
+    alpha = _bound_alpha(delta / comparisons, loss)
     if epsilon == 0:
         return None
     if epsilon == 1:
         return 1
-    # For zero degradations the bound is 1 - (delta / comparisons)**(1/n).
+    # For zero degradations the upper bound is 1 - alpha**(1/n).
     return ceil(Fraction(log(alpha)) / Fraction(log1p(-epsilon)))
 
 
@@ -170,8 +180,7 @@ def calibrate(
     # Most cautious first: the order is fixed before any calibration outcome is seen.
     grid = sorted({_probability(value, "threshold") for value in thresholds}, reverse=True)
     alpha = delta / family_size if grid else None
-    if alpha is not None and alpha == 0:
-        raise ValueError("corrected alpha underflows; reduce the hypothesis family")
+    bound_alpha = _bound_alpha(alpha, loss) if alpha is not None else None
     n = outcomes.shape[0]
     result = {
         "tau": None,
@@ -208,11 +217,9 @@ def calibrate(
         selected = route_indices(scores, estimated_costs, tau, frontier_index)
         degradations = int(np.count_nonzero(outcomes[:, frontier_index] & ~outcomes[rows, selected]))
         gains = int(np.count_nonzero(~outcomes[:, frontier_index] & outcomes[rows, selected]))
-        if loss == "degradation":
-            upper = clopper_pearson_upper(degradations, n, alpha)
-        else:
-            upper = (clopper_pearson_upper(degradations, n, alpha / 2)
-                     - clopper_pearson_lower(gains, n, alpha / 2))
+        upper = clopper_pearson_upper(degradations, n, bound_alpha)
+        if loss == "net":
+            upper -= clopper_pearson_lower(gains, n, bound_alpha)
         passed = still_testing and upper <= epsilon
         result["candidates"].append(
             {
