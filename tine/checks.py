@@ -1,4 +1,4 @@
-"""Validate measured check evidence before using it to simulate escalation."""
+"""Validate measured checks and simulated catch rates before escalation."""
 
 import numpy as np
 import pandas as pd
@@ -6,11 +6,31 @@ import pandas as pd
 from tine.data import _success, _validate_csv_structure
 
 
-def read_checks(path):
-    """Preserve literal task/model IDs and distinguish empty checks from failures."""
+def _read_check_csv(path):
     with open(path, encoding="utf-8-sig", newline="") as stream:
         _validate_csv_structure(stream)
         return pd.read_csv(stream, dtype=str, keep_default_na=False)
+
+
+def read_checks(path):
+    """Preserve literal task/model IDs and distinguish empty checks from failures."""
+    return _read_check_csv(path)
+
+
+def read_catch_rates(path) -> dict[str, float]:
+    """Read simulated probabilities without inferring booleans or numeric model IDs."""
+    frame = _read_check_csv(path)
+    if not {"model", "catch_rate"} <= set(frame.columns):
+        raise ValueError("expected model and catch_rate columns")
+    if frame.empty or frame.model.str.strip().eq("").any() or frame.model.duplicated().any():
+        raise ValueError("expected one row per nonempty model name")
+    try:
+        rates = frame.catch_rate.astype(float)
+    except ValueError:
+        raise ValueError("catch_rate must be numeric") from None
+    if not rates.between(0, 1).all():
+        raise ValueError("catch_rate must be between 0 and 1")
+    return dict(zip(frame.model, rates, strict=True))
 
 
 def _selected(checks, tasks, models):
