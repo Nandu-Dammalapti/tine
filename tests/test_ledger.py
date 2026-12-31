@@ -606,6 +606,69 @@ def test_costs_of_a_request_in_the_holdout_comparison_cannot_be_set_by_the_calle
     assert ledger.get("a", routed)["success"] is True and ledger.get("a", routed)["routing_cost_usd"] is None
 
 
+def test_partial_routing_cost_is_counted_once_and_never_certifies_savings_on_its_own():
+    ledger = Ledger()
+    request_id = row(ledger, cost_usd=1.0, partial_routing_cost_usd=0.25,
+                     baseline_cost_usd=1.0, success=True)
+    row(ledger, tenant="b", partial_routing_cost_usd=5.0)
+    report = ledger.report("a")
+    assert report["known_routing_cost_total_usd"] == 0.25
+    assert report["known_cost_total_usd"] == 1.25
+    assert report["unknown_routing_cost_requests"] == 1
+    assert report["verified_savings_usd"] is None
+    assert report["known_cost_per_verified_success_usd"] is None
+
+    ledger.update_outcome("a", request_id, True, routing_cost_usd=0.5)
+    report = ledger.report("a")
+    assert report["known_cost_total_usd"] == 1.5
+    assert report["verified_savings_usd"] == -0.5
+    ledger.update_outcome("a", request_id, True, routing_cost_usd=None)
+    assert ledger.report("a")["known_cost_total_usd"] == 1.25
+    assert ledger.report("a")["verified_savings_usd"] is None
+
+
+@pytest.mark.parametrize("invalid", [-1, True, float("inf"), float("nan")])
+def test_partial_routing_cost_requires_a_valid_amount(invalid):
+    with pytest.raises(ValueError, match="partial_routing_cost_usd"):
+        row(Ledger(), partial_routing_cost_usd=invalid)
+
+
+def test_partial_routing_cost_cannot_be_combined_with_a_total_at_record_time():
+    with pytest.raises(ValueError, match="partial_routing_cost_usd"):
+        row(Ledger(), routing_cost_usd=0.5, partial_routing_cost_usd=0.25)
+
+
+def test_partial_routing_cost_allows_a_rounded_total_but_rejects_a_lower_correction():
+    from tine.ledger import PartialRoutingCostError
+
+    ledger = Ledger()
+    request_id = row(ledger, partial_routing_cost_usd=0.1 + 0.2)
+    ledger.update_outcome("a", request_id, True, routing_cost_usd=0.3)
+    with pytest.raises(PartialRoutingCostError):
+        ledger.update_outcome("a", request_id, False, routing_cost_usd=0.29)
+    assert ledger.get("a", request_id)["success"] is True
+    assert ledger.report("a")["known_routing_cost_total_usd"] == 0.3
+    assert len(ledger.outcome_events("a", request_id)) == 1
+
+
+def test_partial_routing_cost_is_optional_for_older_ledgers(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "ledger.sqlite3"
+    ledger = Ledger(path)
+    request_id = row(ledger, cost_usd=0.25)
+    with sqlite3.connect(path) as database:
+        database.execute("ALTER TABLE requests DROP COLUMN partial_routing_cost_usd")
+    # Report readers may encounter the original schema before a writer upgrades it.
+    assert ledger.report("a")["known_cost_total_usd"] == 0.25
+    ledger.close()
+    migrated = Ledger(path)
+    assert migrated.get("a", request_id)["partial_routing_cost_usd"] is None
+    row(migrated, partial_routing_cost_usd=0.5)
+    assert migrated.report("a")["known_cost_total_usd"] == 0.75
+    migrated.close()
+
+
 def test_holdout_column_is_added_to_an_older_ledger(tmp_path):
     import sqlite3
 

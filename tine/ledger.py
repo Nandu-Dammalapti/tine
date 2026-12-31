@@ -72,6 +72,10 @@ class HoldoutCostError(ValueError):
     the holdout estimate rests on the costs the proxy recorded."""
 
 
+class PartialRoutingCostError(ValueError):
+    """The supplied routing total omits charges already recorded by the proxy."""
+
+
 class MeasuredBaselineError(ValueError):
     """An outcome update tried to replace a baseline the proxy measured itself."""
 
@@ -300,6 +304,7 @@ class Ledger:
                     cached_tokens INTEGER,
                     cost_usd REAL,
                     routing_cost_usd REAL,
+                    partial_routing_cost_usd REAL,
                     baseline_cost_usd REAL,
                     latency_ms REAL,
                     outcome_updated_at TEXT,
@@ -332,6 +337,8 @@ class Ledger:
             if "routing_cost_usd" not in columns:
                 # Older records never measured routing overhead. Do not invent zero.
                 self._db.execute("ALTER TABLE requests ADD COLUMN routing_cost_usd REAL")
+            if "partial_routing_cost_usd" not in columns:
+                self._db.execute("ALTER TABLE requests ADD COLUMN partial_routing_cost_usd REAL")
             if "baseline_estimated" not in columns:
                 # Older records hold baselines that were measured or supplied by the caller.
                 self._db.execute("ALTER TABLE requests ADD COLUMN baseline_estimated INTEGER NOT NULL DEFAULT 0")
@@ -411,6 +418,7 @@ class Ledger:
         cached_tokens: int | None = None,
         cost_usd: float | None = None,
         routing_cost_usd: float | None = None,
+        partial_routing_cost_usd: float | None = None,
         baseline_cost_usd: float | None = None,
         latency_ms: float | None = None,
         baseline_estimated: bool = False,
@@ -425,6 +433,10 @@ class Ledger:
         was worked out, not measured: the frontier model was not called for this
         request. The report keeps such rows out of verified savings.
         ``route_skip_reason`` says why a route policy's cheaper stages were not tried.
+
+        ``partial_routing_cost_usd`` is the measured part of an unknown routing
+        total. It contributes to known spend, never to verified savings. A later
+        total must include it and takes its place in reports.
 
         ``baseline_source`` says where a baseline came from (``BASELINE_SOURCES``); left
         out, a baseline is ``estimated`` when so marked and ``proxy_measured`` otherwise.
@@ -465,10 +477,13 @@ class Ledger:
         for name, value in (
             ("cost_usd", cost_usd),
             ("routing_cost_usd", routing_cost_usd),
+            ("partial_routing_cost_usd", partial_routing_cost_usd),
             ("baseline_cost_usd", baseline_cost_usd),
             ("latency_ms", latency_ms),
         ):
             _nonnegative(value, name)
+        if routing_cost_usd is not None and partial_routing_cost_usd is not None:
+            raise ValueError("partial_routing_cost_usd is only for an unknown routing total")
         for name, value in (
             ("input_tokens", input_tokens),
             ("output_tokens", output_tokens),
@@ -503,6 +518,7 @@ class Ledger:
             "cached_tokens": cached_tokens,
             "cost_usd": cost_usd,
             "routing_cost_usd": routing_cost_usd,
+            "partial_routing_cost_usd": partial_routing_cost_usd,
             "baseline_cost_usd": baseline_cost_usd,
             "latency_ms": latency_ms,
             "outcome_updated_at": now if success is not None else None,
@@ -566,8 +582,9 @@ class Ledger:
         the proxy measured, ``cost_usd`` and ``routing_cost_usd`` may fill a cost that is
         not known or replace one an earlier update supplied, never one the proxy recorded:
         that raises ``MeasuredCostError`` and changes nothing. On a request in the holdout
-        comparison neither cost may be set at all: that raises ``HoldoutCostError``. Each
-        update is appended to
+        comparison neither cost may be set at all: that raises ``HoldoutCostError``.
+        A routing total below the measured portion raises ``PartialRoutingCostError``.
+        Each successful update is appended to
         ``outcome_events`` with the values it replaced. Returns False when the tenant
         has no such request."""
         if not isinstance(success, bool):
@@ -591,7 +608,8 @@ class Ledger:
             # Hold the write lock from the read of the old values to the event that keeps them.
             self._db.execute("BEGIN IMMEDIATE")
             row = self._db.execute(
-                "SELECT success, cost_usd, routing_cost_usd, baseline_cost_usd, baseline_source, holdout "
+                "SELECT success, cost_usd, routing_cost_usd, partial_routing_cost_usd, "
+                "baseline_cost_usd, baseline_source, holdout "
                 "FROM requests WHERE tenant=? AND request_id=?",
                 (tenant, request_id),
             ).fetchone()
@@ -611,6 +629,12 @@ class Ledger:
                 if any(name not in supplied for name in recorded):
                     raise MeasuredCostError("the proxy recorded this request's costs and measured its baseline; "
                                             "a recorded cost cannot be replaced")
+            partial = row["partial_routing_cost_usd"]
+            total = fields.get("routing_cost_usd")
+            # Allow one float of rounding when comparing the sum of priced
+            # steps with a caller's decimal total (0.1 + 0.2 vs 0.3).
+            if partial is not None and total is not None and math.nextafter(total, math.inf) < partial:
+                raise PartialRoutingCostError("routing cost is below recorded charges")
             previous = {name: row[name] for name in fields}
             previous["success"] = None if row["success"] is None else bool(row["success"])
             changes["outcome_sequence"] = sequence = self._next_outcome_sequence()
@@ -717,8 +741,10 @@ class Ledger:
             columns = {row["name"] for row in self._db.execute("PRAGMA table_info(requests)")}
             source = "baseline_source" if "baseline_source" in columns else _legacy_baseline_source(columns)
             holdout = "holdout" if "holdout" in columns else "NULL"
+            partial = "partial_routing_cost_usd" if "partial_routing_cost_usd" in columns else "NULL"
             rows = self._db.execute(
                 f"SELECT success,cost_usd,routing_cost_usd,baseline_cost_usd,cached_from,{source} AS baseline_source,"
+                f"COALESCE(routing_cost_usd, {partial}) AS known_routing,"
                 f"{holdout} AS holdout FROM requests WHERE tenant=?",
                 (tenant,),
             ).fetchall()
@@ -750,9 +776,10 @@ class Ledger:
             row["cost_usd"] for row in rows if row["cost_usd"] is not None
         )
         known_routing_cost = _cost_sum(
-            row["routing_cost_usd"] for row in rows if row["routing_cost_usd"] is not None
+            row["known_routing"] for row in rows if row["known_routing"] is not None
         )
-        known_cost = _cost_sum(row[column] for row in rows for column in cost_columns if row[column] is not None)
+        known_cost = _cost_sum(row[column] for row in rows for column in ("cost_usd", "known_routing")
+                               if row[column] is not None)
         unknown_answer = sum(row["cost_usd"] is None for row in rows)
         unknown_routing = sum(row["routing_cost_usd"] is None for row in rows)
         unknown_cost = sum(row["cost_usd"] is None or row["routing_cost_usd"] is None for row in rows)
@@ -768,7 +795,7 @@ class Ledger:
                 if row["cost_usd"] is not None and row["routing_cost_usd"] is not None:
                     groups[row["holdout"]].append(row["cost_usd"] + row["routing_cost_usd"])
                 elif row["holdout"] == 0:
-                    routed_partial.append((row["cost_usd"] or 0.0) + (row["routing_cost_usd"] or 0.0))
+                    routed_partial.append((row["cost_usd"] or 0.0) + (row["known_routing"] or 0.0))
                 else:
                     holdout_unknown += 1
         savings = fraction = None
