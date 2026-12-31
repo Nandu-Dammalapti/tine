@@ -17,7 +17,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from tine.numeric import real_array
+from tine.numeric import observed_array, real_array
 
 RESPONSE_COLUMNS = ("input_tokens", "output_tokens")
 
@@ -46,7 +46,7 @@ class ResponseCheck:
 
     @staticmethod
     def _inputs(outcomes, input_tokens, output_tokens):
-        outcomes = np.asarray(outcomes)
+        outcomes = observed_array(outcomes, "outcomes")
         if outcomes.ndim != 2 or outcomes.dtype != np.dtype(bool):
             raise ValueError("outcomes must be a task-by-model matrix of known Boolean labels")
         input_tokens = _token_matrix(input_tokens, "input_tokens")

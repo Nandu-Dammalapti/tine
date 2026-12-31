@@ -30,7 +30,7 @@ from tine.acceptance import RESPONSE_COLUMNS, ResponseCheck
 from tine.calibration import _integer, _matrices, _probability, clopper_pearson_upper
 from tine.artifacts import experiment_output
 from tine.checks import prepare_checks
-from tine.numeric import real_array
+from tine.numeric import observed_array, real_array
 from tine.pipeline import complete_tasks, embedding_fingerprint, load_embeddings, matrix
 from tine.routing import METHODS, TASK_COLUMNS, Router
 
@@ -58,7 +58,7 @@ def gate(scores, tau):
 def accept(passes, scores, tau):
     """Check results after a response check: an answer passes only if it passed
     before and its response score is at least ``tau``. ``tau=None`` changes nothing."""
-    passes = np.asarray(passes)
+    passes = observed_array(passes, "passes")
     if passes.ndim != 2 or passes.dtype != np.dtype(bool):
         raise ValueError("passes must be a task-by-model matrix of known Boolean check results")
     if tau is None:
@@ -90,7 +90,7 @@ def chain_metrics(chain, outcomes, costs, frontier_index: int, catch: float = 1.
     if any(model >= outcomes.shape[1] for model in chain):
         raise ValueError("chain model index is outside the model columns")
     if passes is not None:
-        passes = np.asarray(passes)
+        passes = observed_array(passes, "passes")
         if passes.shape != outcomes.shape or passes.dtype != np.dtype(bool):
             raise ValueError("passes must match outcomes and contain known Boolean check results")
         # A wrong answer that passes ships; a failed check escalates.
@@ -99,7 +99,7 @@ def chain_metrics(chain, outcomes, costs, frontier_index: int, catch: float = 1.
     else:
         outcomes_for_flow = None
     if eligible is not None:
-        eligible = np.asarray(eligible)
+        eligible = observed_array(eligible, "eligible")
         if eligible.shape != outcomes.shape or eligible.dtype != np.dtype(bool):
             raise ValueError("eligible must match outcomes and contain Boolean gate decisions")
     if frontier_index in chain or len(set(chain)) != len(chain):
@@ -216,7 +216,7 @@ def simulated_passes(outcomes, catch, rng) -> np.ndarray:
     """Check results under an assumed catch rate: right answers pass; each wrong
     answer is caught (fails the check) with probability ``catch``. ``catch`` is one
     rate or one rate per model column."""
-    outcomes = np.asarray(outcomes)
+    outcomes = observed_array(outcomes, "outcomes")
     if outcomes.dtype != np.dtype(bool) or outcomes.ndim != 2:
         raise ValueError("outcomes must be a task-by-model matrix of known Boolean labels")
     if np.ndim(catch):

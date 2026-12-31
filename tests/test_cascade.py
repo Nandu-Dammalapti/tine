@@ -12,6 +12,21 @@ OUTCOMES = np.array([[1, 1, 1], [0, 1, 1], [0, 0, 1], [0, 0, 0]], dtype=bool)
 COSTS = np.tile([1.0, 2.0, 10.0], (4, 1))
 
 
+@pytest.mark.parametrize("field", ["passes", "eligible"])
+def test_masked_check_or_gate_cannot_decide_escalation(field):
+    flags = np.ma.array(np.ones_like(OUTCOMES), mask=False)
+    flags[1, 0] = np.ma.masked
+    with pytest.raises(ValueError, match=f"{field}.*masked"):
+        chain_metrics([0], OUTCOMES, COSTS, 2, **{field: flags})
+
+
+def test_simulated_passes_reject_masked_labels():
+    labels = np.ma.array(OUTCOMES, mask=False, copy=True)
+    labels[0, 0] = np.ma.masked
+    with pytest.raises(ValueError, match="outcomes.*masked"):
+        simulated_passes(labels, 0.9, np.random.default_rng(42))
+
+
 def test_perfect_check_never_degrades_and_counts_every_attempt():
     m = chain_metrics([0, 1], OUTCOMES, COSTS, 2, catch=1.0)
     # task0: 1; task1: 1+2; task2: 1+2+10; task3: 1+2+10 -> 30 vs frontier 40

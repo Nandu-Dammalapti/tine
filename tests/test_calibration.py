@@ -95,6 +95,46 @@ def test_bad_calibration_parameters_rejected(kwargs):
         calibrate(scores, costs, outcomes, **parameters)
 
 
+@pytest.mark.parametrize("hidden", [True, False])
+@pytest.mark.parametrize("as_rows", [False, True])
+def test_masked_success_labels_cannot_decide_certification(hidden, as_rows):
+    scores, costs, outcomes = example(200)
+    outcomes[:, 0] = hidden
+    labels = np.ma.array(outcomes, mask=False)
+    labels[:, 0] = np.ma.masked
+    with pytest.raises(ValueError, match="outcomes.*masked"):
+        calibrate(scores, costs, list(labels) if as_rows else labels, 1, [0.5], epsilon=0.04)
+
+
+@pytest.mark.parametrize("field", ["scores", "estimated_costs"])
+def test_masked_measurements_cannot_influence_a_threshold(field):
+    scores, costs, outcomes = example(200)
+    values = {"scores": scores, "estimated_costs": costs}
+    values[field] = np.ma.array(values[field], mask=False)
+    values[field][0, 0] = np.ma.masked
+    with pytest.raises(ValueError, match="masked"):
+        calibrate(**values, outcomes=outcomes, frontier_index=1, thresholds=[0.5])
+
+
+def test_evaluation_rejects_a_masked_scalar_inside_an_object_array():
+    _, costs, outcomes = example(1)
+    costs = costs.astype(object)
+    costs[0, 0] = np.ma.masked
+    with pytest.raises(ValueError, match="costs.*masked"):
+        evaluate([0], outcomes, costs, 1)
+
+
+def test_evaluation_requires_observed_choices_and_accepts_fully_observed_masked_arrays():
+    scores, costs, outcomes = example(200)
+    arrays = [np.ma.array(values, mask=False) for values in (scores, costs, outcomes)]
+    assert calibrate(*arrays, 1, [0.5]) == calibrate(scores, costs, outcomes, 1, [0.5])
+    choices = np.ma.array(np.zeros(200, dtype=int), mask=False)
+    assert evaluate(choices, arrays[2], arrays[1], 1) == evaluate(choices.data, outcomes, costs, 1)
+    choices[0] = np.ma.masked
+    with pytest.raises(ValueError, match="choice_indices.*masked"):
+        evaluate(choices, outcomes, costs, 1)
+
+
 def test_unknown_outcomes_and_nonfinite_scores_or_costs_rejected():
     scores, costs, outcomes = example(10)
     with pytest.raises(ValueError, match="boolean"):
