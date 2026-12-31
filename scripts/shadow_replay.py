@@ -35,10 +35,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import csv
 import hashlib
 import json
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -46,7 +46,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tine.data import _validate_csv_structure, read_outcomes, validate_outcomes  # noqa: E402
+from tine.data import _validated_csv_rows, read_outcomes, validate_outcomes  # noqa: E402
 from tine.ledger import Ledger  # noqa: E402
 from tine.pipeline import complete_tasks  # noqa: E402
 from tine.policy import validate_policy  # noqa: E402
@@ -80,14 +80,14 @@ def test_part(group_outcomes, policy: dict) -> set[str]:
 
 def read_answers(path: Path, *, tenant: str | None = None) -> dict:
     """Read one tenant's answers without overwriting duplicate task/model rows."""
-    with path.open(newline="", encoding="utf-8-sig") as stream:
-        _validate_csv_structure(stream)
-        reader = csv.DictReader(stream)
-        if not {"task_id", "model", "answer"}.issubset(reader.fieldnames or []):
+    with path.open(newline="", encoding="utf-8-sig") as stream, closing(_validated_csv_rows(stream)) as rows:
+        header = next(rows, [])
+        if not {"task_id", "model", "answer"}.issubset(header):
             raise ValueError("Replay answers require task_id, model, and answer columns")
         answers = {}
         source_tenant = tenant
-        for row in reader:
+        for values in rows:
+            row = dict(zip(header, values, strict=True))
             if "tenant" in row:
                 if not row["tenant"].strip() or (source_tenant is not None and row["tenant"] != source_tenant):
                     raise ValueError("Replay answer CSV must contain only the outcomes' tenant")

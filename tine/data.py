@@ -42,8 +42,14 @@ _CSV_LIMIT_LOCK = RLock()
 
 def _validate_csv_structure(source):
     """Reject ambiguous records before pandas infers an index or fills fields."""
-    # Prompts can exceed csv's default field limit. Bound it by the input size
-    # while checking, and serialize our changes to this process-global setting.
+    for _ in _validated_csv_rows(source, skip_whitespace=True):
+        pass
+
+
+def _validated_csv_rows(source, *, skip_whitespace=False):
+    """Yield the header and checked rows. Exhaust or close to restore the CSV limit."""
+    # Prompts and answers can exceed csv's default field limit. Bound it by the
+    # input size and serialize our changes to this process-global setting.
     with _CSV_LIMIT_LOCK:
         source.seek(0, 2)
         size = source.tell()
@@ -54,7 +60,7 @@ def _validate_csv_structure(source):
         header = None
         try:
             for row in reader:
-                if not row or (len(row) == 1 and not row[0].strip()):
+                if not row or (skip_whitespace and len(row) == 1 and not row[0].strip()):
                     continue
                 if header is None:
                     header = row
@@ -62,6 +68,7 @@ def _validate_csv_structure(source):
                         raise ValueError("CSV must contain unique columns")
                 elif len(row) != len(header):
                     raise ValueError(f"CSV record ending at line {reader.line_num} has {len(row)} fields; expected {len(header)}")
+                yield row
         except csv.Error as error:
             raise ValueError(f"Malformed CSV near line {reader.line_num}") from error
         finally:
