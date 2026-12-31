@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import math
 import re
@@ -463,6 +464,27 @@ def _agreement(policy: dict, agree):
     return lambda answers: same_answer(answers, mode)
 
 
+class InvalidAgreementVerdict(ValueError):
+    """A local comparison must explicitly return True or False."""
+
+
+def _agreement_bool(verdict) -> bool:
+    if isinstance(verdict, bool):
+        return verdict
+    # A coroutine passed to the synchronous runner would otherwise be truthy
+    # and emit an unawaited-coroutine warning when discarded.
+    if inspect.iscoroutine(verdict):
+        verdict.close()
+    raise InvalidAgreementVerdict("An agreement comparison must return a Boolean")
+
+
+def _agreement_failure(model: str, error: Exception) -> dict:
+    # Agreement compares already recorded answers locally. The model calls
+    # themselves are charged separately, even when comparison fails.
+    return {"check": "agreement", "model": model, "passed": False, "cost_usd": 0.0,
+            **describe_failure(error)}
+
+
 def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) -> dict:
     """Run one request through ``policy``.
 
@@ -470,10 +492,11 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
     ``answer`` (the comparable final answer, or None if there is none) and
     ``cost_usd``; it may carry anything else, such as the full response. Agreement
     compares answers as the policy's ``answer_compare`` says, unless ``agree`` is
-    given. A cheaper
-    model that raises or returns a non-mapping result is treated as having no answer
-    and the stage is abandoned. A
-    frontier failure is raised to the caller: there is nothing left to fall back to.
+    given. A custom local comparison must return a Boolean synchronously. An
+    exception or invalid result rejects the stage and is recorded in the checks.
+    A cheaper model that raises or returns a non-mapping result is treated as
+    having no answer and the stage is abandoned. A frontier failure is raised
+    to the caller: there is nothing left to fall back to.
 
     A stage whose check is neither ``agreement`` nor ``none`` is decided by
     ``checks[name](result)``, which returns a mapping with ``passed`` and, if the
@@ -550,7 +573,11 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
         if stage["check"] == "none":
             accepted = True
         elif stage["check"] == "agreement":
-            accepted = agree([result.get("answer") for result in results])
+            try:
+                accepted = _agreement_bool(agree([result.get("answer") for result in results]))
+            except Exception as error:
+                check_runs.append(_agreement_failure(stage["models"][0], error))
+                continue
         else:
             accepted = passes(stage["check"], stage["models"][0], results[0])
         if accepted:
@@ -623,7 +650,8 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
     Like ``run_policy`` without its last step: the frontier is not called, because
     the caller either has its answer already (shadow mode) or calls it itself when
     nothing is accepted (the proxy). ``call(model)`` is awaited; the members of a
-    stage are called together. A named check may be a plain or an awaitable function.
+    stage are called together. Named checks and local agreement comparisons may
+    return an awaitable. Agreement must resolve to a Boolean.
 
     Returns ``accepted``, and when accepted the ``stage``, the model that
     ``served_by`` it and its ``result``; always the ``calls`` and ``checks`` made, so
@@ -644,8 +672,6 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
     before any of its models is called, and the check is listed as not passed, at no
     cost, with that reason.
     """
-    import inspect
-
     validate_policy(policy)
     agree = _agreement(policy, agree)
     checks = checks or {}
@@ -714,7 +740,15 @@ async def run_stages_async(policy: dict, call, *, agree=None, checks: dict | Non
             if stage["check"] == "none":
                 accepted = True
             elif stage["check"] == "agreement":
-                accepted = agree([result.get("answer") for result in results])
+                try:
+                    verdict = agree([result.get("answer") for result in results])
+                    if inspect.isawaitable(verdict):
+                        verdict = await verdict
+                    accepted = _agreement_bool(verdict)
+                except Exception as error:
+                    model = stage["models"][0]
+                    check_runs.append({**_agreement_failure(model, error), "checked_model": model})
+                    continue
             else:
                 accepted = await passes(stage["check"], stage["models"][0], results[0])
             if accepted:
