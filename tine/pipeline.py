@@ -24,12 +24,11 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from tine.calibration import calibrate, evaluate, minimum_risk_tasks
 from tine.artifacts import experiment_output
+from tine.calibration import LOSSES, _integer, calibrate, evaluate, minimum_risk_tasks
 from tine.data import outcome_json_lines, validate_outcomes, write_outcomes
-from tine.calibration import LOSSES
-from tine.routing import METHODS, RULES, Router, relative_scores, route_indices
 from tine.latency import LATENCY_SCOPE, benchmark_routing
+from tine.routing import METHODS, RULES, Router, relative_scores, route_indices, router_seed
 
 SPLITS = ("train", "score_calibration", "risk_calibration", "test")
 DEFAULT_THRESHOLDS = tuple(np.linspace(0, 1, 21))
@@ -41,6 +40,7 @@ def prompt_hash(prompt: str) -> str:
 
 def split_tasks(tasks: pd.DataFrame, seed: int = 42) -> pd.DataFrame:
     """Group identical prompts within a tenant, including different task IDs."""
+    seed = _integer(seed, "seed")
     tasks = tasks.copy()
     tasks["prompt_hash"] = tasks.prompt.map(prompt_hash)
     tasks["split"] = ""
@@ -101,6 +101,7 @@ def complete_tasks(frame: pd.DataFrame, frontier: str):
 
 def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42):
     """Check overlap and calibration sample sizes before fitting any router."""
+    seed = router_seed(seed)
     _, tasks, excluded = complete_tasks(frame, frontier)
     tasks = split_tasks(tasks, seed)
     groups = (
@@ -191,6 +192,7 @@ def _json(value):
 def run_experiment(frame, frontier, output, *, epsilon=0.02, delta=0.05, seed=42,
                    embeddings=None, thresholds=None, synthetic=False, latency_samples=0,
                    rule="absolute", loss="degradation"):
+    seed = router_seed(seed)
     if isinstance(latency_samples, bool) or not isinstance(latency_samples, int) or latency_samples < 0:
         raise ValueError("latency_samples must be a nonnegative integer")
     if rule not in RULES:

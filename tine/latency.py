@@ -4,6 +4,7 @@ import time
 
 import numpy as np
 
+from tine.calibration import _integer
 from tine.routing import RULES, relative_scores, route_indices
 
 
@@ -23,6 +24,7 @@ def benchmark_routing(router, tasks, policies, method, *, samples, seed=42, rule
     the available tasks. Only task inputs reach the router; labels and observed
     costs cannot affect these routing decisions.
     """
+    seed = _integer(seed, "seed")
     if isinstance(samples, bool) or not isinstance(samples, int) or samples < 1:
         raise ValueError("latency samples must be a positive integer")
     if rule not in RULES:
