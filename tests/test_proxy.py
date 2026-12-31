@@ -1069,6 +1069,48 @@ def test_a_setting_that_cannot_be_read_names_its_variable_and_never_its_value(mo
     assert refused.value.__cause__ is None and (refused.value.__context__ is None or refused.value.__suppress_context__)
 
 
+@pytest.mark.parametrize("variable,value", [
+    ("TINE_TENANT_KEYS", '{"private-token":"first-tenant","private-token":"second-tenant"}'),
+    ("TINE_TENANT_KEYS", r'{"private-token":"first-tenant","private-\u0074oken":"second-tenant"}'),
+    ("TINE_MODEL_PRICES", '{"openai:private-model":{"input_per_million":1,"input_per_million":0}}'),
+    ("TINE_ALLOWED_MODELS", '{"openai":["private-model"],"openai":[]}'),
+    ("TINE_DENIED_FIELDS", '{"openai":["private-field"],"openai":[]}'),
+])
+def test_duplicate_inline_settings_are_rejected_without_exposing_keys_or_values(monkeypatch, variable, value):
+    for name in POLICY_FILES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TINE_TENANT_KEYS", '{"token":"a"}')
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(ValueError, match=f"^{variable} .*duplicate JSON key") as refused:
+        ProxyConfig.from_env()
+    assert "private-" not in str(refused.value) and "-tenant" not in str(refused.value)
+    assert refused.value.__suppress_context__
+
+
+@pytest.mark.parametrize("variable", POLICY_FILES)
+def test_duplicate_nested_settings_in_files_name_only_the_source(monkeypatch, tmp_path, variable):
+    for name in POLICY_FILES:
+        monkeypatch.delenv(name, raising=False)
+    path = tmp_path / "config.json"
+    path.write_text('{"a":{"rules":[{"private-key":"first-value","private-key":"second-value"}]}}')
+    monkeypatch.setenv(variable, str(path))
+    with pytest.raises(ValueError, match="duplicate JSON key") as refused:
+        ProxyConfig.from_env()
+    assert f"{variable}={path}" in str(refused.value)
+    assert "private-key" not in str(refused.value) and "-value" not in str(refused.value)
+
+
+def test_config_allows_repeated_fields_in_separate_objects_and_tokens_for_one_tenant(monkeypatch):
+    for name in POLICY_FILES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TINE_TENANT_KEYS", '{"first":"a","second":"a"}')
+    prices = {f"openai:{model}": {"input_per_million": 1, "output_per_million": 2} for model in ("a", "b")}
+    monkeypatch.setenv("TINE_MODEL_PRICES", json.dumps(prices))
+    loaded = ProxyConfig.from_env()
+    loaded.validate()
+    assert loaded.tenant_keys == {"first": "a", "second": "a"} and loaded.prices == prices
+
+
 def test_an_empty_setting_means_its_default(monkeypatch):
     """A line left as "NAME=" in an env file sets the variable to nothing."""
     for name in POLICY_FILES:
