@@ -11,6 +11,10 @@ python -m tine freeze-policy --input DATA/pairs.jsonl --checks RUNS/agreement.cs
   --frontier FRONTIER --epsilon 0.02 --output RUNS/policy.json
 ```
 
+Choose an output path separate from both `--input` and `--checks`. The command
+rejects paths that refer to either file, including symbolic and hard links,
+before reading the evidence. You can still replace a separate policy file.
+
 Input: recorded outcomes for the candidates and measured check results, for one
 tenant and one task type (for agreement checks, both files come from
 `scripts/agreement_pairs.py`). It splits the tasks once (seed 42) into choose /
