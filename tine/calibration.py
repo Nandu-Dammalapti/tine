@@ -28,7 +28,7 @@ from numbers import Integral, Real
 import numpy as np
 from scipy.stats import beta
 
-from tine.numeric import real_array
+from tine.numeric import observed_array, real_array
 
 # tine.routing (pandas, scikit-learn) is imported where it is used. The proxy's drift check
 # needs clopper_pearson_upper from this module and must not load them for it.
@@ -106,7 +106,7 @@ def minimum_risk_tasks(epsilon: float, delta: float, comparisons: int) -> int | 
 
 
 def _matrices(outcomes, costs, frontier_index):
-    outcomes = np.asarray(outcomes)
+    outcomes = observed_array(outcomes, "outcomes")
     if outcomes.ndim != 2 or outcomes.shape[1] == 0:
         raise ValueError("outcomes must have shape (tasks, models) with at least one model")
     if outcomes.dtype != np.dtype(bool):
@@ -255,7 +255,7 @@ def evaluate(choice_indices, outcomes, observed_costs, frontier_index: int) -> d
         outcomes, observed_costs, frontier_index
     )
     # Preserve sequence element types before NumPy can promote booleans to ints.
-    choices = np.asarray(choice_indices) if isinstance(choice_indices, np.ndarray) else np.asarray(choice_indices, dtype=object)
+    choices = observed_array(choice_indices, "choice_indices", preserve_types=True)
     n, model_count = outcomes.shape
     integer_values = choices.dtype.kind in "iu" or (
         choices.dtype.kind == "O" and all(

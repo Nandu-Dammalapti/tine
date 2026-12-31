@@ -46,6 +46,21 @@ def test_response_check_handles_one_class_and_rejects_bad_input():
         ResponseCheck().fit(data, data).predict_scores(input_tokens[:, :1], output_tokens[:, :1])
 
 
+@pytest.mark.parametrize("column", [0, 1, 2])
+def test_response_check_rejects_masked_labels_or_tokens(column):
+    train = list(token_data(20))
+    train[column] = np.ma.array(train[column], mask=False)
+    train[column][0, 0] = np.ma.masked
+    with pytest.raises(ValueError, match="masked"):
+        ResponseCheck().fit(train, token_data(20, seed=1))
+
+
+def test_accept_rejects_masked_check_results_even_without_a_threshold():
+    passes = np.ma.array([[True, False]], mask=[[True, False]])
+    with pytest.raises(ValueError, match="passes.*masked"):
+        accept(passes, None, None)
+
+
 def test_accept_combines_a_check_with_a_score_threshold():
     passes = np.array([[True, True], [True, False]])
     scores = np.array([[0.9, 0.2], [0.4, 0.9]])
