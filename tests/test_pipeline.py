@@ -213,6 +213,10 @@ def test_full_experiment_reports_fallback_and_no_split_leakage(tmp_path):
     assert {item["method"] for item in result["metrics"]} == {"frontier", "random", "oracle", "logistic", "knn", "cluster"}
     calibration = json.loads((tmp_path / "calibration.json").read_text())
     assert all(item["force_frontier"] for item in calibration)
+    routed = [row for row in result["group_metrics"] if row["method"] in {"logistic", "knn", "cluster"}]
+    assert len(routed) == 3
+    assert all(row["force_frontier"] and row["calibration_upper_bound"] is None for row in routed)
+    assert all(row["held_out_loss"] == 0 and not row["over_epsilon"] for row in routed)
     readiness = preflight(frame, "frontier")
     # One group x three methods; thresholds use fixed-sequence testing, not Bonferroni.
     assert readiness["comparisons"] == len(calibration) == 3
@@ -246,6 +250,46 @@ def test_dataset_fingerprint_distinguishes_small_costs(tmp_path):
     frame.loc[0, "cost_usd"] = 2e-11
     second = run_experiment(frame, "frontier", tmp_path / "second", thresholds=[0.5])
     assert first["dataset_sha256"] != second["dataset_sha256"]
+
+
+@pytest.mark.parametrize("loss,expected,exceeds", [("net", 6 / 150, False), ("degradation", 7 / 150, True)])
+def test_held_out_warning_uses_configured_loss_after_calibration(tmp_path, loss, expected, exceeds):
+    frame = synthetic_fixture(n_tasks=1000)
+    split = split_tasks(frame.drop_duplicates("task_id").reset_index(drop=True))
+    test_ids = split.loc[split.split == "test", "task_id"].tolist()
+    # This task type has a policy for each method but no held-out observations.
+    train_id = split.loc[split.split == "train", "task_id"].iloc[0]
+    frame.loc[frame.task_id == train_id, "task_type"] = "train-only"
+    # At threshold zero the cheapest model always wins. It has no calibration
+    # losses, then loses seven frontier successes and gains one on the test set.
+    frame.loc[frame.task_id.isin(split.loc[split.split.isin(["risk_calibration", "test"]), "task_id"]),
+              "success"] = True
+    frame.loc[frame.task_id.isin(test_ids[:7]) & (frame.model == "cheap"), "success"] = False
+    frame.loc[(frame.task_id == test_ids[7]) & (frame.model == "frontier"), "success"] = False
+    run_experiment(frame, "frontier", tmp_path, thresholds=[0.0], epsilon=0.04, loss=loss)
+
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    calibration = json.loads((tmp_path / "calibration.json").read_text())
+    bounds = {row["method"]: row["upper_bound"] for row in calibration if row["task_type"] == "coding"}
+    for row in summary["group_metrics"]:
+        assert row["task_type"] == "coding"
+        if row["method"] not in bounds:
+            assert "over_epsilon" not in row
+            continue
+        assert not row["force_frontier"]
+        assert row["calibration_upper_bound"] == bounds[row["method"]] <= 0.04
+        assert row["degradations"] == 7 and row["gains"] == 1
+        assert row["held_out_loss"] == expected
+        assert row["over_epsilon"] is exceeds
+    groups = pd.read_csv(tmp_path / "group-metrics.csv").set_index("method")
+    assert groups.loc["knn", "held_out_loss"] == pytest.approx(expected)
+    assert pd.isna(groups.loc["random", "over_epsilon"])
+    report = (tmp_path / "report.md").read_text()
+    assert ("**Warning**" in report) is exceeds
+    assert "3 had no test tasks" in report
+    if exceeds:
+        assert "degradation rate exceeded epsilon in 3 of 3" in report
+    assert "group-metrics.csv" in report
 
 
 def test_empty_threshold_grid_writes_frontier_fallback_report(tmp_path):

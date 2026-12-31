@@ -273,6 +273,7 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
         choices["oracle"] = oracle
         method_timings = {}
         request_timings = {}
+        policies_by_method = {}
         # Independent test labels/costs are never used in policy selection.
         for method in METHODS:
             risk_scores = router.predict_scores(risk_tasks, method=method)
@@ -300,6 +301,7 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
                         1.0 if result["tau"] is None else result["tau"], frontier_index,
                         force_frontier=result["force_frontier"])
             choices[method] = chosen
+            policies_by_method[method] = policies
             if latency_samples:
                 measured = benchmark_routing(router, test_tasks, policies, method,
                                              samples=latency_samples, seed=seed, rule=rule)
@@ -319,9 +321,14 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
                                 "routing_p99_ms": timing.get("p99_ms"), **metrics})
             for task_type in sorted(test_tasks.task_type.unique()):
                 mask = (test_tasks.task_type == task_type).to_numpy()
-                group_metrics.append({"tenant": tenant, "task_type": task_type, "method": method,
-                                      **evaluate(policy[mask], test_outcomes[mask],
-                                                 observed_costs[mask], frontier_index)})
+                group = evaluate(policy[mask], test_outcomes[mask], observed_costs[mask], frontier_index)
+                if method in policies_by_method:
+                    frozen = policies_by_method[method][task_type]
+                    observed = group["quality_loss" if loss == "net" else "degradation_rate"]
+                    group.update(force_frontier=frozen["force_frontier"],
+                                 calibration_upper_bound=None if frozen["force_frontier"] else frozen["upper_bound"],
+                                 held_out_loss=observed, over_epsilon=observed > frozen["epsilon"])
+                group_metrics.append({"tenant": tenant, "task_type": task_type, "method": method, **group})
             for i, row in enumerate(test_tasks.itertuples()):
                 decisions.append({"tenant": tenant, "task_id": row.task_id,
                                   "task_type": row.task_type, "method": method,
@@ -372,6 +379,10 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
     metrics_frame.to_csv(output / "metrics.csv", index=False)
     pd.DataFrame(group_metrics).to_csv(output / "group-metrics.csv", index=False)
     _plot(output, all_metrics, synthetic, curve_frame)
+    evaluated = [row for row in group_metrics if "over_epsilon" in row]
+    exceeded = sum(row["over_epsilon"] for row in evaluated)
+    fallbacks = sum(row["force_frontier"] for row in evaluated)
+    loss_label = "net accuracy loss" if loss == "net" else "degradation rate"
     report = ["# Tine offline report", "", "Contains SYNTHETIC outcomes — not benchmark evidence." if synthetic else "Existing graded outcomes; held-out test split.", "",
               f"Complete tasks: {len(tasks)}. Excluded incomplete/pending tasks: {len(excluded)}.",
               f"Frontier: `{frontier}`. Epsilon: {epsilon}. Delta: {delta}. Rule: {rule}. Loss: {loss}.", "",
@@ -379,6 +390,13 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
                  if rule == "relative" else [])
                 + (["Net loss: the guarantee bounds overall accuracy loss against the frontier (degradations minus gains). Individual tasks the frontier solves may be lost.", ""]
                    if loss == "net" else [])),
+              f"Across tenant, task type and method, {len(evaluated) - fallbacks} policies had a certified "
+              f"threshold and test tasks. {fallbacks} used the forced frontier fallback on test tasks. "
+              f"{len(calibrations) - len(evaluated)} had no test tasks.", "",
+              *([f"**Warning** — Held-out {loss_label} exceeded epsilon in {exceeded} of {len(evaluated)} "
+                 "policy evaluations. See `over_epsilon` in `group-metrics.csv`.", ""] if exceeded else []),
+              "Compare each policy's calibration bound with its observed loss in `group-metrics.csv`. "
+              "The held-out comparison is descriptive and does not change the selected threshold.", "",
               "See metrics.csv, calibration.json, decisions.csv, and cost-quality.png.", "",
               ("Calibration bounds the event 'frontier succeeded and routed answer failed' per tenant/task type. "
                if loss == "degradation" else

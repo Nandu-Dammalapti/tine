@@ -100,6 +100,17 @@ def test_degradation_is_not_net_accuracy_loss():
     metrics = evaluate(np.zeros(1000, dtype=int), outcomes, costs, 1)
     assert metrics["quality_loss"] == pytest.approx(-0.15)
     assert metrics["degradation_rate"] == 0.05
+    assert metrics["gains"] == 200
+    assert metrics["gain_rate"] == 0.2
+
+
+def test_quality_loss_at_limit_uses_paired_counts():
+    _, costs, outcomes = example(50)
+    outcomes[0, 0] = False
+    metrics = evaluate([0] * 50, outcomes, costs, 1)
+    # Subtracting rounded accuracies gives 1 - 0.98 > 0.02.
+    assert metrics["quality_loss"] == metrics["degradation_rate"] == 0.02
+    assert metrics["gains"] == 0 and metrics["gain_rate"] == 0.0
 
 
 def test_empty_calibration_and_grid_are_explicit_fallbacks():
@@ -244,6 +255,8 @@ def test_empty_choice_sequence_has_no_observations_or_cost():
     result = evaluate([], np.empty((0, 2), dtype=bool), np.empty((0, 2)), 1)
     assert result["n"] == 0 and result["total_cost_usd"] == 0
     assert result["accuracy"] is None and result["savings_fraction"] is None
+    assert result["gains"] == 0 and result["gain_rate"] is None
+    assert result["quality_loss"] is None
 
 
 def test_fixed_sequence_stops_at_first_failure():
