@@ -91,6 +91,18 @@ def _success(value):
     raise ValueError("success must be true, false, 0, 1, or null; scores need explicit conversion")
 
 
+def _expand_categories(frame: pd.DataFrame, columns) -> pd.DataFrame:
+    """Expand categorical columns before validating rows, leaving the input intact.
+
+    Pandas can map unused categories and keep Boolean results categorical,
+    which breaks reductions such as all(). Preserve the actual value types
+    so validation still rejects invalid identifiers, labels and measurements.
+    """
+    casts = {column: object for column in columns
+             if column in frame and isinstance(frame[column].dtype, pd.CategoricalDtype)}
+    return frame.astype(casts) if casts else frame
+
+
 def validate_outcomes(frame: pd.DataFrame, *, require_known: bool = False) -> pd.DataFrame:
     """Return a normalized copy or raise on ambiguous/invalid outcome data.
 
@@ -107,12 +119,7 @@ def validate_outcomes(frame: pd.DataFrame, *, require_known: bool = False) -> pd
         raise ValueError(f"Missing outcome columns: {', '.join(missing)}")
     if frame.empty:
         raise ValueError("Outcome table is empty")
-    result = frame.copy()
-    # Only observed labels identify tasks and models. Unused categories must
-    # neither create groups nor restrict which source labels can be recovered.
-    for column in [*_TEXT_COLUMNS, "source_task_type"]:
-        if column in result and isinstance(result[column].dtype, pd.CategoricalDtype):
-            result[column] = result[column].astype(object)
+    result = _expand_categories(frame, [*CANONICAL_COLUMNS, "source_task_type"]).copy()
     for column in _TEXT_COLUMNS:
         if result[column].isna().any():
             raise ValueError(f"{column} must not be null")

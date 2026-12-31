@@ -85,6 +85,36 @@ def test_scores_are_probabilities_and_frontier_is_calibrated(fitted, method):
     assert np.all(result[:, fitted.frontier_index] == 1)
 
 
+@pytest.mark.parametrize("column", ["tenant", "task_type", "prompt", "success", "model"])
+def test_categorical_training_data_matches_plain_values(column):
+    train, score = outcomes("train"), outcomes("score")
+    if column == "success":
+        train[column] = True
+        score[column] = True
+    if column == "model":
+        train = train[train.model == "frontier"]
+        score = score[score.model == "frontier"]
+    expected = Router("frontier").fit(train, score)
+    categorical = [frame.astype({column: "category"}) for frame in (train, score)]
+    actual = Router("frontier").fit(*categorical)
+    requests = tasks(outcomes("test"))
+    for method in ("logistic", "knn", "cluster"):
+        np.testing.assert_array_equal(actual.predict_scores(requests, method),
+                                      expected.predict_scores(requests, method))
+    np.testing.assert_array_equal(actual.estimated_costs(requests), expected.estimated_costs(requests))
+    assert all(isinstance(frame[column].dtype, pd.CategoricalDtype) for frame in categorical)
+
+
+def test_categorical_requests_preserve_order_and_tenant_checks(fitted):
+    requests = tasks(outcomes("test")).iloc[::-1]
+    categorical = requests.astype("category")
+    np.testing.assert_array_equal(fitted.predict_scores(categorical), fitted.predict_scores(requests))
+    np.testing.assert_array_equal(fitted.estimated_costs(categorical), fitted.estimated_costs(requests))
+    other = tasks(outcomes("test", tenant="team-b")).astype("category")
+    with pytest.raises(ValueError, match="tenant"):
+        fitted.predict_scores(other)
+
+
 def test_cost_estimates_ignore_prediction_outcomes_and_calibration_costs():
     calibration = outcomes("score")
     calibration["cost_usd"] = 9999

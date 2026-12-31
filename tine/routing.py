@@ -23,6 +23,7 @@ from sklearn.preprocessing import normalize
 from threadpoolctl import threadpool_limits
 
 from tine.numeric import real_array
+from tine.data import _expand_categories
 
 
 TASK_COLUMNS = ["tenant", "task_id", "prompt", "task_type"]
@@ -35,7 +36,7 @@ def _validate_tasks(frame: pd.DataFrame, *, unique: bool = True) -> pd.DataFrame
     missing = set(TASK_COLUMNS) - set(frame.columns)
     if missing:
         raise ValueError(f"Missing task columns: {sorted(missing)}")
-    tasks = frame[TASK_COLUMNS].copy()
+    tasks = _expand_categories(frame[TASK_COLUMNS], TASK_COLUMNS)
     if tasks.empty:
         raise ValueError("Tasks must not be empty")
     for column in TASK_COLUMNS:
@@ -50,6 +51,7 @@ def _validate_tasks(frame: pd.DataFrame, *, unique: bool = True) -> pd.DataFrame
 
 def _validate_outcomes(frame: pd.DataFrame) -> pd.DataFrame:
     _validate_tasks(frame, unique=False)
+    frame = _expand_categories(frame, [*TASK_COLUMNS, "model", "success", "cost_usd"])
     missing = {"model", "success", "cost_usd"} - set(frame.columns)
     if missing:
         raise ValueError(f"Missing outcome columns: {sorted(missing)}")
