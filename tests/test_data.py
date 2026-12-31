@@ -14,6 +14,36 @@ from tine.data import (
 )
 
 
+def test_categorical_outcomes_validate_only_observed_values():
+    frame = synthetic_fixture(3)
+    frame["success"] = pd.Categorical(["true", "false", None] * 3, categories=["false", "true", "ungraded"])
+    result = validate_outcomes(frame)
+    assert result["success"].tolist() == [True, False, None] * 3
+    with pytest.raises(ValueError, match="Pending"):
+        validate_outcomes(frame, require_known=True)
+    frame.loc[0, "success"] = "ungraded"
+    with pytest.raises(ValueError, match="success"):
+        validate_outcomes(frame)
+
+
+@pytest.mark.parametrize("column,value", [("tenant", "acme"), ("task_type", "code"),
+                                          ("cost_usd", 0.01), ("input_tokens", 12)])
+def test_single_category_columns_are_validated_like_plain_values(column, value):
+    frame = synthetic_fixture(3)
+    frame[column] = value
+    categorical = frame.astype({column: "category"})
+    pd.testing.assert_frame_equal(validate_outcomes(categorical), validate_outcomes(frame), check_dtype=False)
+    assert isinstance(categorical[column].dtype, pd.CategoricalDtype)
+
+
+@pytest.mark.parametrize("column,value", [("tenant", 1), ("task_type", " "), ("cost_usd", True)])
+def test_invalid_categorical_values_are_not_coerced(column, value):
+    frame = synthetic_fixture(3)
+    frame[column] = value
+    with pytest.raises(ValueError, match=column):
+        validate_outcomes(frame.astype({column: "category"}))
+
+
 def test_fixture_is_reproducible_and_has_complete_model_outcomes():
     frame = synthetic_fixture(50, seed=7)
     pd.testing.assert_frame_equal(frame, synthetic_fixture(50, seed=7))
@@ -409,6 +439,59 @@ def test_incremental_pooling_retains_every_source_after_reload(tmp_path, suffix,
                                   direct[columns].sort_values(["task_id", "model"]).reset_index(drop=True))
 
 
+def test_pool_coverage_partitions_input_tasks_by_original_source(tmp_path, capsys):
+    from tine.__main__ import main
+
+    first = _outcomes("a", ["big", "small", "unpriced"], 5)
+    # Five tasks: fully graded, missing, pending, missing and pending, filtered out.
+    first = first.drop(index=[4, 9, 12, 13])
+    first["success"] = first.success.astype(object)
+    first.loc[[7, 10], "success"] = None
+    removed = _outcomes("b", ["only-here"], 2)
+    second = _outcomes("c", ["big", "small"], 1)
+    write_outcomes(pd.concat([first, removed]), tmp_path / "one.jsonl")
+    write_outcomes(second, tmp_path / "two.jsonl")
+    output = tmp_path / "out.jsonl"
+    main(["combine-outcomes", "--input", str(tmp_path / "one.jsonl"), str(tmp_path / "two.jsonl"),
+          "--task-type", "pooled", "--output", str(output)])
+    report = json.loads(capsys.readouterr().out)
+    assert report["tasks_by_source"] == {"a": 4, "c": 1}
+    assert report["coverage_by_source"] == {
+        "a": {"filtered_out": 1, "missing_models": 2, "pending_only": 1, "fully_graded": 1},
+        "b": {"filtered_out": 2, "missing_models": 0, "pending_only": 0, "fully_graded": 0},
+        "c": {"filtered_out": 0, "missing_models": 0, "pending_only": 0, "fully_graded": 1},
+    }
+    pooled = read_outcomes(output)
+    assert len(pooled) == 8 and pooled.success.isna().sum() == 2
+    assert set(pooled.task_type) == {"pooled"}
+
+
+def test_pool_coverage_uses_each_tenants_retained_models():
+    from tine.data import combine_outcomes
+
+    first = _outcomes("same", ["big", "small"], 2)
+    second = _outcomes("same", ["big"], 2).assign(tenant="second")
+    third = _outcomes("same", ["unpriced"], 1).assign(tenant="third")
+    _, report = combine_outcomes([pd.concat([first, second, third])])
+    assert report["coverage_by_source"]["same"] == {
+        "filtered_out": 1, "missing_models": 0, "pending_only": 0, "fully_graded": 4,
+    }
+
+
+def test_pool_coverage_counts_observed_categories_and_recovers_missing_sources():
+    from tine.data import combine_outcomes
+
+    rows = _outcomes("coding", ["big", "small"], 2)
+    rows["tenant"] = rows.tenant.astype("category")
+    rows["task_type"] = rows.task_type.astype("category")
+    rows["source_task_type"] = pd.Categorical(["first", None, None, None], categories=["first", "unused"])
+    _, report = combine_outcomes([rows], task_type="pooled")
+    assert report["tasks_by_source"] == {"first": 1, "coding": 1}
+    assert {name: counts["fully_graded"] for name, counts in report["coverage_by_source"].items()} == {
+        "first": 1, "coding": 1,
+    }
+
+
 def test_pooling_fills_missing_source_before_relabeling():
     from tine.data import combine_outcomes
 
@@ -427,6 +510,18 @@ def test_pooling_recovers_source_from_another_model_of_the_same_task():
     result, report = combine_outcomes([rows], task_type="combined")
     assert result.source_task_type.tolist() == ["humaneval", "humaneval", "mbpp", "mbpp"]
     assert report["tasks_by_source"] == {"humaneval": 1, "mbpp": 1}
+
+
+def test_pool_rejects_conflicting_fallback_sources_before_relabeling():
+    from tine.data import combine_outcomes
+
+    # Two models for the same task arrive in different files with no recorded source.
+    first = _outcomes("a", ["big", "small"], 2).drop(index=1).assign(source_task_type=None)
+    second = _outcomes("b", ["big", "small"], 2).drop(index=0).assign(source_task_type=None)
+    second.loc[1, ["task_id", "prompt"]] = first.loc[0, ["task_id", "prompt"]]
+    for frames in ([first, second], [second, first]):
+        with pytest.raises(ValueError, match="Conflicting source_task_type"):
+            combine_outcomes(frames, task_type="coding")
 
 
 def test_source_recovery_does_not_cross_tenant_boundaries():

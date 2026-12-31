@@ -126,6 +126,17 @@ The cluster method is an Avengers-style heuristic, **not** a claimed reproductio
 
 Use `python -m tine cascade` to evaluate try-cheap-first escalation policies on existing outcomes. See [measured check evidence](docs/CHECKS.md) for the `--checks` schema, tenant isolation, missing-check behavior, and the limits of simulated check results. Cascade reports publish together and retain synthetic labels. `tine cascade` adds no check cost of its own. For a result net of routing cost, the check's cost must already be in the outcomes it reads: `scripts/agreement_pairs.py` charges every member of a group, and `scripts/judge_patches.py checks` adds each judge's recorded cost to the answers it read. Test-run compute and check latency are not costed anywhere yet.
 
+The `combine-outcomes` JSON report counts tasks with at least one retained row in `tasks_by_source`. For a complete accounting, `coverage_by_source` puts each input task into one of four groups, including sources that lost every row.
+
+| Group | Meaning |
+| --- | --- |
+| `filtered_out` | No model row survived filtering. |
+| `missing_models` | At least one model retained for this tenant has no row for this task. This takes priority over pending labels. |
+| `pending_only` | All expected rows are present, but at least one result is unknown. |
+| `fully_graded` | Every expected model has a known result. |
+
+These counts precede prompt deduplication and split assignment. Use `preflight` on the pooled file to check calibration sample sizes.
+
 `python -m tine combine-outcomes` can append fresh outcome files to an existing pool while preserving `source_task_type` and reporting every source. Missing source labels use another recorded label for the same tenant/task, or that row's current task type, before `--task-type` relabels the pool. Conflicting source labels for one task are rejected. Source names such as `NA` remain literal text when reloading CSV files.
 
 Use `--exclude-model openrouter` to exclude that exact model name. Repeat the flag for more names. The Python API accepts `exclude_models="openrouter"` or an iterable of names. Check `unmatched_exclusions` in the JSON report for names absent from every input. Explicit exclusions appear as `excluded_by_request` even when a model also lacks pricing or coverage. Models with zero cost on every row are dropped by default. Use `--keep-unpriced-models` only when treating them as free is appropriate.

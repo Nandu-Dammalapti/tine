@@ -98,6 +98,18 @@ def _success(value):
     raise ValueError("success must be true, false, 0, 1, or null; scores need explicit conversion")
 
 
+def _expand_categories(frame: pd.DataFrame, columns) -> pd.DataFrame:
+    """Expand categorical columns before validating rows, leaving the input intact.
+
+    Pandas can map unused categories and keep Boolean results categorical,
+    which breaks reductions such as all(). Preserve the actual value types
+    so validation still rejects invalid identifiers, labels and measurements.
+    """
+    casts = {column: object for column in columns
+             if column in frame and isinstance(frame[column].dtype, pd.CategoricalDtype)}
+    return frame.astype(casts) if casts else frame
+
+
 def validate_outcomes(frame: pd.DataFrame, *, require_known: bool = False) -> pd.DataFrame:
     """Return a normalized copy or raise on ambiguous/invalid outcome data.
 
@@ -114,8 +126,8 @@ def validate_outcomes(frame: pd.DataFrame, *, require_known: bool = False) -> pd
         raise ValueError(f"Missing outcome columns: {', '.join(missing)}")
     if frame.empty:
         raise ValueError("Outcome table is empty")
-    result = frame.copy()
-    for column in ["tenant", "task_id", "prompt", "task_type", "model"]:
+    result = _expand_categories(frame, [*CANONICAL_COLUMNS, "source_task_type"]).copy()
+    for column in _TEXT_COLUMNS:
         if result[column].isna().any():
             raise ValueError(f"{column} must not be null")
         if column == "task_id":
@@ -282,13 +294,16 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
     known_sources = combined.source_task_type.dropna()
     if not known_sources.map(lambda value: isinstance(value, str) and bool(value.strip())).all():
         raise ValueError("source_task_type must contain nonempty strings or null")
-    sources = combined.groupby(["tenant", "task_id"]).source_task_type
-    if sources.nunique().gt(1).any():
-        raise ValueError("Conflicting source_task_type for the same tenant/task_id")
     # A prior pool may have provenance while newly appended outcomes do not.
     # Recover a task's recorded source where available, otherwise retain its
     # current task type before the caller relabels this new pool.
-    combined["source_task_type"] = sources.transform("first").fillna(combined.task_type)
+    keys = ["tenant", "task_id"]
+    recorded = combined.groupby(keys, observed=True).source_task_type.transform("first")
+    combined["source_task_type"] = combined.source_task_type.fillna(recorded).fillna(combined.task_type)
+    sources = combined.groupby(keys, observed=True).source_task_type
+    if sources.nunique().gt(1).any():
+        raise ValueError("Conflicting source_task_type for the same tenant/task_id")
+    input_sources = sources.first()
     if task_type is not None:
         if not isinstance(task_type, str) or not task_type.strip():
             raise ValueError("task_type must be a nonempty string")
@@ -309,9 +324,11 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
         raise ValueError(f"No models remain after combining ({len(common)} models are in every "
                          f"input; {sizes}). Check model overlap, exclusions and recorded costs.")
     combined = combined.loc[combined.model.isin(kept)].reset_index(drop=True)
+    combined = validate_outcomes(combined)
     zero = combined.loc[combined.cost_usd == 0]
     report = {
         "rows": len(combined),
+        "coverage_by_source": _pool_coverage(combined, input_sources),
         "tasks_by_source": combined.drop_duplicates(["tenant", "task_id"])
         .groupby("source_task_type").size().to_dict(),
         "task_type": task_type,
@@ -324,7 +341,26 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
             for model, rows in zero.groupby("model")
         },
     }
-    return validate_outcomes(combined), report
+    return combined, report
+
+
+def _pool_coverage(rows: pd.DataFrame, input_sources: pd.Series) -> dict:
+    """Count each input task once, before prompt deduplication or split assignment."""
+    # Evaluation expects every model retained for the task's tenant.
+    models = rows.groupby("tenant", observed=True).model.nunique()
+    tasks = rows.groupby(["tenant", "task_id"], observed=True).success.agg(["size", "count"])
+    tasks["expected"] = tasks.index.get_level_values("tenant").map(models)
+    tasks = tasks.reindex(input_sources.index, fill_value=0)
+    retained = tasks["size"] > 0
+    missing = tasks["size"] < tasks["expected"]
+    pending = tasks["count"] < tasks["size"]
+    status = pd.DataFrame({
+        "filtered_out": ~retained,
+        "missing_models": retained & missing,
+        "pending_only": retained & ~missing & pending,
+        "fully_graded": retained & ~missing & ~pending,
+    })
+    return status.groupby(input_sources, observed=True).sum().to_dict(orient="index")
 
 
 def _record_timestamp(path: Path):
