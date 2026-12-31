@@ -220,9 +220,12 @@ def main(argv=None) -> None:
     parser.add_argument("--group-outcomes", type=Path,
                         help="the outcomes the policy was frozen from; replays only its test part")
     parser.add_argument("--mode", choices=("shadow", "route"), default="shadow")
-    parser.add_argument("--limit", type=int)
+    parser.add_argument("--limit", type=int,
+                        help="positive maximum number of tasks after split selection, in task-ID order")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.limit is not None and args.limit <= 0:
+        parser.error("--limit must be a positive integer")
     if args.output is not None:
         destination = args.output.resolve()
         for source in (args.outcomes, args.answers, args.policy, args.prices, args.group_outcomes):
