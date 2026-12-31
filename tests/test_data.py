@@ -14,6 +14,36 @@ from tine.data import (
 )
 
 
+def test_categorical_outcomes_validate_only_observed_values():
+    frame = synthetic_fixture(3)
+    frame["success"] = pd.Categorical(["true", "false", None] * 3, categories=["false", "true", "ungraded"])
+    result = validate_outcomes(frame)
+    assert result["success"].tolist() == [True, False, None] * 3
+    with pytest.raises(ValueError, match="Pending"):
+        validate_outcomes(frame, require_known=True)
+    frame.loc[0, "success"] = "ungraded"
+    with pytest.raises(ValueError, match="success"):
+        validate_outcomes(frame)
+
+
+@pytest.mark.parametrize("column,value", [("tenant", "acme"), ("task_type", "code"),
+                                          ("cost_usd", 0.01), ("input_tokens", 12)])
+def test_single_category_columns_are_validated_like_plain_values(column, value):
+    frame = synthetic_fixture(3)
+    frame[column] = value
+    categorical = frame.astype({column: "category"})
+    pd.testing.assert_frame_equal(validate_outcomes(categorical), validate_outcomes(frame), check_dtype=False)
+    assert isinstance(categorical[column].dtype, pd.CategoricalDtype)
+
+
+@pytest.mark.parametrize("column,value", [("tenant", 1), ("task_type", " "), ("cost_usd", True)])
+def test_invalid_categorical_values_are_not_coerced(column, value):
+    frame = synthetic_fixture(3)
+    frame[column] = value
+    with pytest.raises(ValueError, match=column):
+        validate_outcomes(frame.astype({column: "category"}))
+
+
 def test_fixture_is_reproducible_and_has_complete_model_outcomes():
     frame = synthetic_fixture(50, seed=7)
     pd.testing.assert_frame_equal(frame, synthetic_fixture(50, seed=7))
