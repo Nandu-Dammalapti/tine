@@ -889,7 +889,10 @@ order, all of which must pass.
 - `judge`: the proxy asks a Claude model through its configured Anthropic provider whether the response
   resolves the request, with the instructions the measured judges used. `threshold` accepts on the
   judge's probability instead of its verdict. The judge's call is priced from `TINE_MODEL_PRICES`
-  (`anthropic:<model>`) and counted as routing cost.
+  (`anthropic:<model>`) and counted as routing cost. `max_tokens` defaults to 8000
+  and must be a positive JSON integer; null, strings, booleans and fractional values
+  are rejected at startup in both shared and tenant-specific checks. The provider's
+  model-specific token limits still apply.
 
 `TINE_CHECKS` holds checks every tenant may use. `TINE_TENANT_CHECKS` is a path to a second JSON file,
 tenant to check name to steps, for checks that belong to one tenant:

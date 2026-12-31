@@ -122,6 +122,9 @@ def validate_checks(checks) -> dict:
                     raise ValueError(f"Check {name!r}: a judge needs a model")
                 if step.get("effort", "medium") not in EFFORTS:
                     raise ValueError(f"Check {name!r}: effort must be one of {EFFORTS}")
+                max_tokens = step.get("max_tokens", 8000)
+                if isinstance(max_tokens, bool) or not isinstance(max_tokens, int) or max_tokens < 1:
+                    raise ValueError(f"Check {name!r}: max_tokens must be a positive integer")
                 threshold = step.get("threshold")
                 if threshold is not None and (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
                                               or not 0 <= threshold <= 1):
