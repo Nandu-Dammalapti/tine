@@ -34,29 +34,44 @@ def read_catch_rates(path) -> dict[str, float]:
 
 
 def _selected(checks, tasks, models):
-    """The check rows of the tasks' tenant for these tasks and models, the tenant, and
-    whether the rows name a tenant."""
+    """Select rows for one tenant and preserve the requested model column order."""
+    def require_ids(values, name):
+        if not all(isinstance(value, str) and value.strip() for value in values):
+            raise ValueError(f"{name} must contain nonempty text identifiers")
+
     if not isinstance(checks, pd.DataFrame) or not checks.columns.is_unique:
         raise ValueError("checks must be a table with unique columns")
     required = {"task_id", "model", "passed"}
     if required - set(checks.columns):
         raise ValueError("checks require task_id, model, and passed columns")
+    if (not isinstance(tasks, pd.DataFrame) or not tasks.columns.is_unique
+            or not {"tenant", "task_id"} <= set(tasks.columns)):
+        raise ValueError("tasks require unique columns including tenant and task_id")
+    # nunique() skips nulls. Never let the first row supply another task's tenant.
+    require_ids(tasks.tenant, "tasks.tenant")
+    require_ids(tasks.task_id, "tasks.task_id")
     if tasks.empty or tasks.tenant.nunique() != 1:
         raise ValueError("Check alignment requires one nonempty tenant task set")
+    if not pd.api.types.is_list_like(models, allow_sets=False):
+        raise ValueError("Check alignment requires an ordered collection of model names")
+    # Use one snapshot for matching, pivot order and the per-model counts.
+    models = list(models)
+    if not models:
+        raise ValueError("Check alignment requires at least one model name")
+    require_ids(models, "Requested model names")
     if tasks.task_id.duplicated().any() or len(set(models)) != len(models):
         raise ValueError("Check alignment requires unique task IDs and model names")
     tenant = tasks.tenant.iloc[0]
     selected = checks.copy()
     scoped = "tenant" in selected
     for column in ["task_id", "model", *(["tenant"] if scoped else [])]:
-        if not selected[column].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
-            raise ValueError(f"Check {column} must contain nonempty text identifiers")
+        require_ids(selected[column], f"Check {column}")
     if scoped:
         selected = selected.loc[selected.tenant == tenant]
     selected = selected.loc[selected.task_id.isin(tasks.task_id) & selected.model.isin(models)]
     if selected.duplicated(["task_id", "model"]).any():
         raise ValueError("Duplicate check results for tenant/task_id/model; choose one check run explicitly")
-    return selected, tenant, scoped
+    return selected, tenant, scoped, models
 
 
 def _outcome(value, column: str):
@@ -73,6 +88,13 @@ def _outcome(value, column: str):
         raise ValueError(f"{column} must contain Boolean/zero-one check results or an empty unknown") from None
 
 
+def _aligned_labels(selected, column, tasks, models):
+    # Mapping a categorical Series also parses unused categories from unrelated rows.
+    values = selected[column].astype(object).map(lambda value: _outcome(value, column))
+    pivot = selected.assign(**{column: values}).pivot(index="task_id", columns="model", values=column)
+    return pivot.reindex(index=tasks.task_id.to_numpy(), columns=models)
+
+
 def prepare_checks(checks, tasks, models):
     """Return a tenant-scoped Boolean pass matrix and explicit evidence coverage.
 
@@ -80,10 +102,8 @@ def prepare_checks(checks, tasks, models):
     demonstrated a reason to escalate. Duplicate measurements require an
     explicit choice of run by the caller, rather than aggregation.
     """
-    selected, tenant, scoped = _selected(checks, tasks, models)
-    selected = selected.assign(passed=selected.passed.map(lambda value: _outcome(value, "passed")))
-    pivot = selected.pivot(index="task_id", columns="model", values="passed")
-    aligned = pivot.reindex(index=tasks.task_id.to_numpy(), columns=models)
+    selected, tenant, scoped, models = _selected(checks, tasks, models)
+    aligned = _aligned_labels(selected, "passed", tasks, models)
     known = aligned.notna().to_numpy()
     passes = np.where(known, aligned.to_numpy(), True).astype(bool)
     report = {
@@ -106,13 +126,10 @@ def check_matches(checks, tasks, models):
     matrix aligned like its pass matrix, holding True, False, or None where the
     checks do not say, or None when the checks have no such column.
     """
-    selected, _, _ = _selected(checks, tasks, models)
+    selected, _, _, models = _selected(checks, tasks, models)
     if "matches_frontier" not in selected:
         return None
-    selected = selected.assign(
-        matches_frontier=selected.matches_frontier.map(lambda value: _outcome(value, "matches_frontier")))
-    pivot = selected.pivot(index="task_id", columns="model", values="matches_frontier")
-    aligned = pivot.reindex(index=tasks.task_id.to_numpy(), columns=models)
+    aligned = _aligned_labels(selected, "matches_frontier", tasks, models)
     matches = np.empty(aligned.shape, dtype=object)
     for index, value in np.ndenumerate(aligned.to_numpy(dtype=object)):
         matches[index] = None if pd.isna(value) else bool(value)
