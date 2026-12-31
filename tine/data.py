@@ -234,6 +234,19 @@ def write_outcomes(frame: pd.DataFrame, path: str | Path) -> None:
     atomic_write_text(path, contents)
 
 
+def _model_exclusions(names) -> set[str]:
+    """Treat a single model name as one exact identifier."""
+    if isinstance(names, str):
+        names = (names,)
+    try:
+        names = tuple(names)
+    except TypeError:
+        raise ValueError("exclude_models must be a model name or an iterable of names") from None
+    if not all(isinstance(name, str) and name.strip() for name in names):
+        raise ValueError("exclude_models must contain nonempty model names")
+    return set(names)
+
+
 def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
                      keep_unpriced_models: bool = False):
     """Pool several outcome tables (e.g. coding datasets) into one calibration group.
@@ -248,14 +261,21 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
     are dropped unless ``keep_unpriced_models``: a zero cost means "not recorded"
     (e.g. self-hosted runs), and routing would treat them as free.
 
+    Pass one exact name or an iterable of names to ``exclude_models``. Explicit
+    exclusions take precedence over automatic removal reasons in the report.
+    Names absent from every input appear in ``unmatched_exclusions``.
+
     Returns (frame, report).
     """
+    excluded = _model_exclusions(exclude_models)
+    if not isinstance(keep_unpriced_models, (bool, np.bool_)):
+        raise ValueError("keep_unpriced_models must be a boolean")
     frames = [validate_outcomes(frame) for frame in frames]
     if not frames:
         raise ValueError("Give at least one outcome table")
     model_sets = [set(frame.model) for frame in frames]
     common = set.intersection(*model_sets)
-    dropped = {model: "missing_from_some_inputs" for model in sorted(set.union(*model_sets) - common)}
+    available = set.union(*model_sets)
     combined = pd.concat(frames, ignore_index=True)
     if "source_task_type" not in combined:
         combined["source_task_type"] = combined["task_type"]
@@ -273,19 +293,21 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
         if not isinstance(task_type, str) or not task_type.strip():
             raise ValueError("task_type must be a nonempty string")
         combined["task_type"] = task_type
-    for model in exclude_models:
-        if model in common:
+    # Validated costs are nonnegative, so a zero maximum means every row is zero.
+    max_costs = combined.groupby("model", observed=True).cost_usd.max()
+    dropped = {}
+    for model in sorted(available):
+        if model in excluded:
             dropped[model] = "excluded_by_request"
-    costs = combined.groupby("model").cost_usd.agg(lambda c: bool((c == 0).all()))
-    if not keep_unpriced_models:
-        for model in sorted(common):
-            if costs.get(model, False):
-                dropped[model] = "cost_not_recorded_all_zero"
+        elif model not in common:
+            dropped[model] = "missing_from_some_inputs"
+        elif not keep_unpriced_models and max_costs[model] == 0:
+            dropped[model] = "cost_not_recorded_all_zero"
     kept = sorted(common - set(dropped))
     if not kept:
         sizes = ", ".join(f"input {i + 1}: {len(models)} models" for i, models in enumerate(model_sets))
         raise ValueError(f"No models remain after combining ({len(common)} models are in every "
-                         f"input; {sizes}). Leave out inputs that use a different model set.")
+                         f"input; {sizes}). Check model overlap, exclusions and recorded costs.")
     combined = combined.loc[combined.model.isin(kept)].reset_index(drop=True)
     zero = combined.loc[combined.cost_usd == 0]
     report = {
@@ -295,6 +317,7 @@ def combine_outcomes(frames, *, task_type: str | None = None, exclude_models=(),
         "task_type": task_type,
         "models_kept": kept,
         "models_dropped": dropped,
+        "unmatched_exclusions": sorted(excluded - available),
         "zero_cost_rows_in_kept_models": {
             model: {"rows": len(rows), "success_rate": float(rows.success.astype(bool).mean())
                     if rows.success.notna().all() else None}

@@ -148,7 +148,8 @@ def main(argv=None):
     combine.add_argument("--input", type=Path, nargs="+", required=True)
     combine.add_argument("--output", type=Path, required=True)
     combine.add_argument("--task-type", help="Relabel every task to this one group, e.g. coding")
-    combine.add_argument("--exclude-model", action="append", default=[])
+    combine.add_argument("--exclude-model", action="append", default=[],
+                         help="Exclude one exact model name. Repeat for additional models.")
     combine.add_argument("--keep-unpriced-models", action="store_true",
                          help="Keep models whose recorded cost is zero on every row")
     coding = commands.add_parser("import-coding-tasks", help="Prepare original coding prompts and checks")
@@ -282,6 +283,8 @@ def main(argv=None):
     elif args.command == "combine-outcomes":
         from tine.data import combine_outcomes, read_outcomes, write_outcomes
 
+        if any(not name.strip() for name in args.exclude_model):
+            parser.error("--exclude-model must be a nonempty model name")
         if any(path.resolve() == args.output.resolve() for path in args.input):
             parser.error("Output must differ from every input")
         frame, report = combine_outcomes([read_outcomes(path) for path in args.input],
