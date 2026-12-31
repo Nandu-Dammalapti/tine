@@ -53,7 +53,7 @@ def _validate_outcomes(frame: pd.DataFrame) -> pd.DataFrame:
     missing = {"model", "success", "cost_usd"} - set(frame.columns)
     if missing:
         raise ValueError(f"Missing outcome columns: {sorted(missing)}")
-    result = frame.copy()
+    result = frame.reset_index(drop=True)
     if not result["model"].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
         raise ValueError("model must contain nonempty strings")
     if result.duplicated(["tenant", "task_id", "model"]).any():
@@ -68,7 +68,9 @@ def _validate_outcomes(frame: pd.DataFrame) -> pd.DataFrame:
     if not np.isfinite(costs).all() or (costs < 0).any():
         raise ValueError("cost_usd must be finite and nonnegative")
     result["cost_usd"] = costs
-    return result
+    # Seeded minibatches and tied nearest neighbors depend on row positions.
+    # Match the dataset fingerprint order for fitting only, never for requests.
+    return result.sort_values(["tenant", "task_id", "model"], ignore_index=True)
 
 
 def route_indices(
