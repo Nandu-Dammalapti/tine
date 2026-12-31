@@ -325,20 +325,20 @@ outcome = run_policy(policy, call)   # call(model) -> {"answer": ..., "cost_usd"
 
 `call` performs the request on one model and returns its comparable final answer
 and what the call cost. `run_policy` tries each stage, returns the first answer whose
-check passes, and otherwise calls the frontier. It reports:
+check passes, and otherwise calls the frontier.
 
-- `result`, `served_by`, `stage`;
-- `answer_cost_usd`: the cost of the call whose answer was returned;
-- `routing_cost_usd`: the cost of every other call made (second opinions, attempts
-  that were escalated). This is what AGENTS.md section 2 requires to be recorded
-  separately: pass it to `Ledger.record(routing_cost_usd=...)`, and the ledger's
-  savings are then net of it. Pass `0.0` when no routing call was made: the ledger
-  treats a missing routing cost as unknown and leaves that request out of savings.
-  It is `None` when any call or check has no known cost (a cheaper call that failed,
-  a check that reported no cost): the routing cost is then not known, and passing
-  `None` on keeps the request out of savings. `unknown_cost_calls` counts those
-  calls, and `known_routing_cost_usd` is the part that is known. Do not record the
-  known part as the routing cost.
+- `result`, `served_by` and `stage` identify the reply, the model and the stage.
+- `answer_cost_usd` holds the price recorded when the serving model returned.
+  A check that edits `result["cost_usd"]` cannot change this price.
+- `routing_cost_usd` sums the charges for second opinions, escalated attempts
+  and checks, including checks on the served answer.
+
+Pass `routing_cost_usd` to `Ledger.record` so the ledger deducts routing spend
+from savings. A fully priced request with no routing spend reports `0.0`.
+If any call or check has an unknown cost, `routing_cost_usd` is `None` and the
+ledger excludes that request from savings. `unknown_cost_calls` counts the
+unpriced calls and checks. Keep `known_routing_cost_usd` for auditing only,
+since it may represent just part of the routing cost.
 
 A stage with a named check is decided by a function the caller supplies:
 

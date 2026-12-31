@@ -103,6 +103,15 @@ def test_agreeing_cheap_models_serve_the_answer_and_the_second_opinion_is_routin
     assert row["routing_cost_usd"] == pytest.approx(0.004) and row["baseline_cost_usd"] is None
 
 
+def test_proxy_records_second_opinion_cost_independently_of_answer_price():
+    prices = {**PRICES, "openai:small-a": {"input_per_million": 50.0, "output_per_million": 50.0}}
+    _, row = ask(config(route_policies={"a": {"openai": AGREE}}, prices=prices),
+                 world({"small-a": "42", "small-b": "42"}, []))
+    # The second opinion costs exactly the same as it would in isolation.
+    assert row["cost_usd"] == 0.1
+    assert row["routing_cost_usd"] == 0.004
+
+
 def test_disagreement_falls_back_to_the_frontier_and_carries_the_routing_cost():
     seen = []
     response, row = ask(config(route_policies={"a": {"openai": AGREE}}),

@@ -33,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat
 from starlette.background import BackgroundTask
 
 from .ledger import MAX_TOKEN_COUNT, HoldoutCostError, Ledger, MeasuredBaselineError, MeasuredCostError
-from .policy import FREEZE_EDITED, answer_mode, freeze_state, run_stages_async
+from .policy import FREEZE_EDITED, answer_mode, freeze_state, policy_costs, run_stages_async
 from .runtime_checks import build_checks, token_variables, validate_checks
 from .shadow import (
     CANCELLED_REASON, LIMIT_STATUSES, RATE_LIMITED_REASON, TOOLS_SKIP_REASON, NoAnswer, ShadowLimits, ShadowPaused, ShadowStore,
@@ -1150,15 +1150,14 @@ def create_app(
                 call, named_checks = stage_tools(identity, provider, route, body, url, headers,
                                                  request_id=request_id, mode="route")
                 routed = await run_stages_async(route, call, checks=named_checks, deadline_seconds=route_deadline)
-                spent = [entry["cost_usd"] for entry in (*routed["calls"], *routed["checks"])]
-                total = None if any(value is None for value in spent) else math.fsum(spent)
+                costs = policy_costs(routed["calls"], routed["checks"], routed["served_by"])
             except Exception:
                 routed = None
             if routed is not None:
                 routing_checks = routed["checks"]
                 if routed["accepted"]:
                     served, result = routed["served_by"], routed["result"]
-                    answer_cost = result["cost_usd"]
+                    answer_cost = costs["answer_cost_usd"]
                     tokens = _usage(provider, result["payload"])
                     # What the frontier would have cost is not observed. With the
                     # explicit setting it is estimated from this answer's token counts
@@ -1174,7 +1173,7 @@ def create_app(
                         response_body=result["payload"], upstream_status=200,
                         input_tokens=tokens["input_tokens"], output_tokens=tokens["output_tokens"],
                         cached_tokens=tokens["cached_tokens"], cost_usd=answer_cost,
-                        routing_cost_usd=(total - answer_cost if total is not None and answer_cost is not None else None),
+                        routing_cost_usd=costs["routing_cost_usd"],
                         baseline_cost_usd=estimate, baseline_estimated=estimate is not None,
                         policy_sha256=policy_sha256, route_stage=routed["stage"], holdout=holdout,
                         checks=routing_checks,
@@ -1187,7 +1186,7 @@ def create_app(
                                  "x-tine-route": f"stage-{routed['stage']}",
                                  **({"x-tine-baseline": "estimated"} if estimate is not None else {}),
                                  "x-tine-ledger": "recorded" if recorded else "unavailable"})
-                routing_spent = total if routed["calls"] else 0.0
+                routing_spent = costs["routing_cost_usd"]
 
         fallback = False
         response = None

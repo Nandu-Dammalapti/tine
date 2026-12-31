@@ -64,6 +64,29 @@ def known_cost(value) -> float | None:
     return cost if math.isfinite(cost) and 0 <= cost <= MAX_COST_USD else None
 
 
+def policy_costs(calls: list, checks: list, served_by: str | None) -> dict:
+    """Split recorded charges for one run. Before frontier fallback, all spend is routing."""
+    # Both runners call each model at most once. Use the cost captured at
+    # call time, since a check can modify the result mapping it receives.
+    answer_cost = None
+    routing = list(checks)
+    for call in calls:
+        if call["model"] == served_by:
+            answer_cost = call["cost_usd"]
+        else:
+            routing.append(call)
+    # Subtracting a large answer from the total can erase small charges.
+    known_routing = math.fsum(
+        entry["cost_usd"] if entry["cost_usd"] is not None else entry.get("known_cost_usd", 0.0)
+        for entry in routing
+    )
+    unknown = sum(entry["cost_usd"] is None for entry in routing)
+    if served_by is not None and answer_cost is None:
+        unknown += 1
+    return {"answer_cost_usd": answer_cost, "routing_cost_usd": None if unknown else known_routing,
+            "known_routing_cost_usd": known_routing, "unknown_cost_calls": unknown}
+
+
 def _stage(name: str, single_check: str) -> dict:
     """A candidate named ``A+B`` is a group whose members must agree. A single model
     carries ``single_check``: the name of the check the recorded results measured for
@@ -534,18 +557,8 @@ def run_policy(policy: dict, call, *, agree=None, checks: dict | None = None) ->
         return result
 
     def finish(result, model: str, stage):
-        # _check_run keeps validated partial spending when a multi-step check
-        # cannot price every step. Retain it without treating the total as known.
-        known = [entry["cost_usd"] if entry["cost_usd"] is not None else entry.get("known_cost_usd", 0.0)
-                 for entry in calls + check_runs]
-        answer_cost = known_cost(result.get("cost_usd"))
-        total = math.fsum(known)
-        unknown = sum(entry["cost_usd"] is None for entry in calls + check_runs)
-        known_routing = total - answer_cost if answer_cost is not None else total
         return {"result": result, "served_by": model, "stage": stage, "calls": calls, "checks": check_runs,
-                "answer_cost_usd": answer_cost,
-                "routing_cost_usd": None if unknown else known_routing,
-                "known_routing_cost_usd": known_routing, "unknown_cost_calls": unknown}
+                **policy_costs(calls, check_runs, model)}
 
     def passes(name: str, model: str, result) -> bool:
         try:
