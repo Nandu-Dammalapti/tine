@@ -36,7 +36,7 @@ from .ledger import (
     MAX_TOKEN_COUNT, HoldoutCostError, Ledger, MeasuredBaselineError, MeasuredCostError, PartialRoutingCostError,
 )
 from .policy import FREEZE_EDITED, answer_mode, freeze_state, policy_costs, run_stages_async
-from .runtime_checks import build_checks, token_variables, validate_checks
+from .runtime_checks import build_checks, token_variables, unique_reply_fields, validate_checks
 from .shadow import (
     CANCELLED_REASON, LIMIT_STATUSES, RATE_LIMITED_REASON, TOOLS_SKIP_REASON, NoAnswer, ShadowLimits, ShadowPaused, ShadowStore,
     extract_answer, has_answer, most_calls, plain_finish, refused, sampled, shadow_entries, shadow_stages,
@@ -622,7 +622,7 @@ class _StreamUsage:
         if b'"usage"' not in data:
             return
         try:
-            event = json.loads(data)
+            event = json.loads(data, object_pairs_hook=unique_reply_fields)
         except (ValueError, UnicodeDecodeError, RecursionError):
             return
         if not isinstance(event, dict):
@@ -887,7 +887,7 @@ def create_app(
         async def call(model: str) -> dict:
             response = await client.post(url, json={**body, "model": model}, headers=headers)
             response.raise_for_status()
-            payload = response.json()
+            payload = response.json(object_pairs_hook=unique_reply_fields)
             if not isinstance(payload, dict):
                 raise ValueError("provider reply is not an object")
             # NaN and Infinity are not JSON. Such a reply is neither served nor priced.
@@ -1311,9 +1311,9 @@ def create_app(
         raw = await response.aread()
         await response.aclose()
         try:
-            payload = json.loads(raw)
+            payload = json.loads(raw, object_pairs_hook=unique_reply_fields)
             json.dumps(payload, allow_nan=False, ensure_ascii=False).encode("utf-8")
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             # Preserve upstream bytes and the request record, but never cache
             # malformed JSON values or derive accounting from them.
             payload = None

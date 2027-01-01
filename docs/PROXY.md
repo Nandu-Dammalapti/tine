@@ -97,6 +97,12 @@ against a real provider's stream.
 
 For OpenAI-compatible usage, omitted optional cache details retain the zero-cache default. Explicitly null or malformed `prompt_tokens_details` instead leave cached tokens, estimated cost, and the automatic frontier baseline unknown, even if input/output totals are valid. The provider response still passes through unchanged; a later measured cost can be supplied through the outcome endpoint.
 
+If a provider repeats a JSON field within the same object, Tine treats that reply as ambiguous.
+For a direct or frontier call, the proxy relays the original bytes and records the request,
+but leaves the response body and cost unknown in the ledger. The reply cannot enter the
+verified cache or start a shadow comparison. For streams, the proxy skips the ambiguous
+event when reading usage and continues relaying the stream. Later valid events still count.
+
 Late outcome reversals or newer resolved failures invalidate prior cached successes. Resolved outcomes use a transactionally assigned database sequence, so equal or backward-moving wall-clock timestamps cannot revive stale success evidence. Existing ledgers are upgraded automatically; legacy entries retain their prior timestamp order until new sequenced evidence arrives. Restart all proxy writers together when upgrading so every writer uses this ordering. If local ledger recording fails, a successful provider response is still returned with `x-tine-ledger: unavailable`, unless `TINE_LEDGER_REQUIRED` is on (see Audit trail). Net savings reports cover comparable, verified successful requests only; they are not billing amounts or proof of end-to-end savings. Failed and pending requests with known costs contribute to total spend, including routing costs, and to the cost-per-verified-success metric.
 
 `TINE_ALLOWED_MODELS` can explicitly allow client-requested development alternatives, with a single frontier retry on an upstream failure before a response is emitted. Supply a JSON object of provider names and model-name arrays, for example `{"openai": ["EXACT_MODEL_NAME"]}`. Names match exactly. A string in place of an array, an unknown provider key, or an empty model name causes startup to fail before a ledger is opened. This switch is not a calibrated router. Failure after streaming starts cannot safely be retried without duplicating output. Keep it unset for frontier-only operation.
@@ -772,6 +778,9 @@ Replies that are never served from a stage, whatever its check:
   the message contains text or tool calls and `finish_reason` is `stop`. No named check runs on that
   candidate. This applies to live routing and shadow comparisons; known usage costs are retained.
 - A reply that holds `NaN` or `Infinity`, which JSON cannot carry.
+- A reply with duplicate JSON fields, including within a nested object. Tine skips that
+  candidate before running any checks. An ambiguous judge or webhook reply also fails
+  its check. The ledger keeps known charges from earlier calls and steps.
 
 For an agreement stage, a reply that calls a tool or did not finish normally (cut off by the token
 limit, for example) has no answer to compare, so the stage does not pass. The policy was certified on

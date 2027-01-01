@@ -545,6 +545,42 @@ def test_a_webhook_cost_that_cannot_be_added_up_is_unknown_and_never_fails_the_r
     assert row["cost_usd"] == pytest.approx(0.01 if passed == "true" else 0.2)
 
 
+def test_ambiguous_frontier_reply_is_relayed_without_starting_shadow_calls():
+    seen = []
+    reply = b'{"choices":[{"message":{"content":"first","content":"second"}}]}'
+    shadowed = config(shadow_policies={"a": {"openai": AGREE}}, shadow_sample_rate=1.0,
+                      shadow_max_cost_usd=1.0)
+    response, row = ask(shadowed, world({"frontier": reply}, seen))
+    assert response.content == reply and seen == ["frontier"]
+    assert row["response_body"] is None and row["baseline_cost_usd"] is None
+
+
+@pytest.mark.parametrize("policy", [PLAIN, CODE])
+def test_duplicate_reply_fields_reject_before_serving_or_checking(policy):
+    seen = []
+    # The second key decodes to "content" as well.
+    reply = b'{"choices":[{"message":{"content":"first","cont\\u0065nt":"second"}}]}'
+    response, row = ask(config(route_policies={"a": {"openai": policy}}, checks=CHECKS),
+                        world({"coder": reply, "frontier": "fallback"}, seen))
+    assert seen == ["coder", "frontier"]
+    assert response.json() == chat("fallback")
+    assert row["routing_cost_usd"] is None and row["checks"] == []
+
+
+def test_duplicate_judge_stop_reason_cannot_turn_a_truncated_answer_into_approval():
+    verdict = json.dumps({"verdict": "accept", "probability": 0.99, "reason": "ok"})
+    blocks = json.dumps([{"type": "text", "text": verdict}])
+    reply = ('{"stop_reason":"max_tokens","stop_reason":"end_turn","content":' + blocks + '}').encode()
+    seen = []
+    response, row = ask(config(route_policies={"a": {"openai": CODE}}, checks=CHECKS),
+                        world({"coder": "patch", "frontier": "fallback"}, seen, judge_body=reply))
+    assert seen == ["coder", "webhook", "judge", "frontier"]
+    assert response.json() == chat("fallback")
+    assert row["routing_cost_usd"] is None
+    assert row["partial_routing_cost_usd"] == pytest.approx(0.02)
+    assert row["checks"][0]["passed"] is False
+
+
 def test_a_cheap_reply_holding_numbers_json_cannot_carry_is_not_served():
     seen = []
     broken = b'{"choices": [{"message": {"content": "patch"}}], "score": NaN}'
