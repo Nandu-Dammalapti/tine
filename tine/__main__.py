@@ -221,9 +221,13 @@ def main(argv=None):
     elif args.command == "import-llmrouterbench":
         from tine.data import import_llmrouterbench
 
-        frame = import_llmrouterbench(args.input, args.output, tenant=args.tenant,
-                                     dataset=args.dataset, model=args.model, split=args.split,
-                                     score_threshold=args.score_threshold, run_selection=args.run_selection)
+        _protect_inputs(parser, args.output, args.input)
+        try:
+            frame = import_llmrouterbench(args.input, args.output, tenant=args.tenant,
+                                         dataset=args.dataset, model=args.model, split=args.split,
+                                         score_threshold=args.score_threshold, run_selection=args.run_selection)
+        except ValueError as error:
+            parser.error(str(error))
         print(json.dumps({"rows": len(frame), "tasks": len(frame[["tenant", "task_id"]].drop_duplicates()),
                           "models": sorted(frame.model.unique()), "output": str(args.output)}, indent=2))
     elif args.command == "cascade":

@@ -106,6 +106,8 @@ python -m tine run --input artifacts/outcomes.jsonl --frontier EXACT_MODEL_NAME 
   --epsilon 0.02 --delta 0.05 --output artifacts/real-evaluation
 ```
 
+When a dataset, split and model have multiple runs, `--run-selection latest` reads the `YYYYMMDD_HHMMSS` suffix from each filename and requires a unique newest run. Older runs can share a timestamp. If any competing run lacks a timestamp, the newest runs tie, or a selected run contains no records, the import stops and preserves the previous output. Select the intended file with `--input` to resolve a tie.
+
 `EXACT_MODEL_NAME` is your predeclared baseline from the printed model names. Canonical CSV/JSONL rows contain tenant, task ID, prompt, task type, model, a known/pending success label, and recorded per-task cost. Optional token counts, latency, and timestamps remain unknown when absent. Missing outcomes are never silently treated as failures; incomplete tasks and duplicate prompts are excluded and recorded. Import does not execute model-generated code.
 
 Pass the same `--loss`, `--epsilon` and `--delta` to `preflight` and `run`. For one tenant and task type, three methods and the default 2% limit at 95% confidence, the degradation bound needs 203 risk-calibration tasks with zero degradations. With `--loss net`, the two bounds split the error budget, so the estimate rises to 237 tasks assuming zero degradations and zero gains. Observed gains can let a smaller sample pass. Preflight checks sample size only. Certification still depends on the measured outcomes.

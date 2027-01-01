@@ -391,8 +391,9 @@ def import_llmrouterbench(
     present per record. Unknown cached tokens and latency remain null.
 
     Multiple runs for one dataset/split/model fail by default. ``run_selection=
-    'latest'`` explicitly chooses the latest YYYYMMDD_HHMMSS filename, refusing
-    ambiguous filenames rather than relying on extraction modification times.
+    'latest'`` requires a unique newest YYYYMMDD_HHMMSS filename timestamp
+    among competing runs. Ties among older runs do not affect the winner.
+    Every selected run must have at least one record.
     Provenance includes the source file SHA256, score, and conversion policy.
     """
     if score_threshold is not None and (
@@ -406,6 +407,7 @@ def import_llmrouterbench(
     if not paths:
         raise ValueError(f"No result JSON files found under {root}")
     grouped = {}
+    tied_latest = set()
     for path in paths:
         raw = path.read_bytes()
         data = json.loads(raw, object_pairs_hook=_unique_json_object)
@@ -424,19 +426,29 @@ def import_llmrouterbench(
         ]):
             continue
         key = (dataset_name, split_name, model_name)
-        entry = (path, raw, data)
+        timestamp = _record_timestamp(path)
         if key in grouped:
             if run_selection == "error":
                 raise ValueError(f"Multiple recorded runs for {key}; select files or set run_selection='latest'")
-            old_time = _record_timestamp(grouped[key][0])
-            new_time = _record_timestamp(path)
-            if old_time is None or new_time is None or old_time == new_time:
+            old_time = grouped[key][3]
+            if old_time is None or timestamp is None:
                 raise ValueError(f"Ambiguous run timestamps for {key}")
-            if new_time < old_time:
+            # A later directory may still contain a unique newer run.
+            if timestamp == old_time:
+                tied_latest.add(key)
                 continue
-        grouped[key] = entry
+            if timestamp < old_time:
+                continue
+            tied_latest.discard(key)
+        grouped[key] = (path, raw, data, timestamp)
+    if not grouped:
+        raise ValueError("No matching non-demo runs found. Check the dataset, split and model filters.")
+    if tied_latest:
+        raise ValueError(f"Ambiguous run timestamps for {min(tied_latest)}")
     rows = []
-    for (dataset_name, split_name, model_name), (path, raw, data) in sorted(grouped.items()):
+    for (dataset_name, split_name, model_name), (path, raw, data, timestamp) in sorted(grouped.items()):
+        if not data["records"]:
+            raise ValueError(f"{path}: selected run for {model_name!r} has no records")
         checksum = hashlib.sha256(raw).hexdigest()
         for record in data["records"]:
             if not isinstance(record, dict) or "index" not in record:
@@ -471,7 +483,7 @@ def import_llmrouterbench(
                 "output_tokens": record.get("completion_tokens"),
                 "cached_tokens": record.get("cached_tokens"),
                 "latency_ms": record.get("latency_ms"),
-                "timestamp": _record_timestamp(path),
+                "timestamp": timestamp,
                 "source_path": str(path),
                 "source_sha256": checksum,
                 "source_score": score,

@@ -331,6 +331,69 @@ def test_multiple_runs_require_explicit_latest_selection(tmp_path):
     assert len(frame) == 1 and frame.loc[0, "success"] is True
 
 
+@pytest.mark.parametrize("newest_folder", ["a", "m", "z"])
+def test_latest_import_ignores_ties_between_older_runs_in_any_folder_order(tmp_path, newest_folder):
+    for folder in ("b", "y"):
+        _result_file(tmp_path / folder, score=0)
+    newest = _result_file(tmp_path / newest_folder, score=1, run="20260201_000000")
+    frame = import_llmrouterbench(tmp_path, run_selection="latest")
+    assert frame.source_path.tolist() == [str(newest)]
+    assert frame.success.tolist() == [True]
+    assert frame.timestamp.tolist() == ["2026-02-01T00:00:00+00:00"]
+
+
+@pytest.mark.parametrize("other_run", ["20260201_000000", "undated"])
+def test_latest_import_requires_unique_dated_winner_per_model(tmp_path, other_run):
+    _result_file(tmp_path / "a", run="20260201_000000")
+    _result_file(tmp_path / "b", run=other_run)
+    _result_file(tmp_path / "c", model="large", run="20260301_000000")
+    _result_file(tmp_path / "d", run="20260101_000000")
+    with pytest.raises(ValueError, match="Ambiguous run timestamps.*small"):
+        import_llmrouterbench(tmp_path, run_selection="latest")
+
+
+def test_empty_latest_run_cannot_silently_remove_a_model_or_replace_output(tmp_path):
+    _result_file(tmp_path, model="large")
+    _result_file(tmp_path, model="small")
+    latest = _result_file(tmp_path, model="small", run="20260201_000000")
+    latest.write_text(json.dumps({**json.loads(latest.read_text()), "records": []}))
+    target = tmp_path / "outcomes.jsonl"
+    target.write_text("previous import\n")
+    with pytest.raises(ValueError, match="small.*no records"):
+        import_llmrouterbench(tmp_path, target, run_selection="latest")
+    assert target.read_text() == "previous import\n"
+    assert import_llmrouterbench(tmp_path, model="large").model.tolist() == ["large"]
+    newest = _result_file(tmp_path, model="small", run="20260301_000000")
+    selected = import_llmrouterbench(tmp_path, run_selection="latest")
+    assert selected.loc[selected.model == "small", "source_path"].tolist() == [str(newest)]
+
+
+def test_import_cli_reports_unmatched_filters_without_overwriting_output(tmp_path, capsys):
+    from tine.__main__ import main
+
+    _result_file(tmp_path)
+    target = tmp_path / "outcomes.jsonl"
+    target.write_text("previous import\n")
+    with pytest.raises(SystemExit) as error:
+        main(["import-llmrouterbench", "--input", str(tmp_path), "--model", "missing",
+              "--output", str(target)])
+    assert error.value.code == 2
+    assert "No matching" in capsys.readouterr().err
+    assert target.read_text() == "previous import\n"
+
+
+def test_import_cli_refuses_to_replace_a_single_input_bundle(tmp_path, capsys):
+    from tine.__main__ import main
+
+    path = _result_file(tmp_path).rename(tmp_path / "bundle.jsonl")
+    original = path.read_bytes()
+    with pytest.raises(SystemExit) as error:
+        main(["import-llmrouterbench", "--input", str(path), "--output", str(path)])
+    assert error.value.code == 2
+    assert "--output conflicts with input" in capsys.readouterr().err
+    assert path.read_bytes() == original
+
+
 def _outcomes(dataset, models, n_tasks, cost=0.01):
     return pd.DataFrame([
         {"tenant": "benchmark", "task_id": f"{dataset}:test:{i}", "prompt": f"{dataset} task {i}",
