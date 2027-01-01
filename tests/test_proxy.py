@@ -101,9 +101,13 @@ def test_representable_usage_cost_survives_intermediate_overflow_and_underflow(r
 
 @pytest.mark.parametrize("raw", [
     b'{"answer":"\\ud800"}', b'{"answer":NaN}', b'{"answer":1e999}',
+    b'{"answer":"first","answer":"second"}',
+    b'{"usage":{"prompt_tokens":100,"prompt_tokens":0,"completion_tokens":10}}',
+    pytest.param(b'{"answer":' + b"[" * 20000 + b"]" * 20000 + b"}", id="deeply-nested-reply"),
 ])
 def test_invalid_upstream_json_values_preserve_response_and_record_without_caching(raw):
     calls = []
+    cfg = config(prices={"openai:frontier": {"input_per_million": 10, "output_per_million": 20}})
 
     def provider(request):
         calls.append(request)
@@ -119,7 +123,7 @@ def test_invalid_upstream_json_values_preserve_response_and_record_without_cachi
                 cache_context={"url": "https://api.openai.com/v1/chat/completions", "headers": {}},
             )
         async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as upstream:
-            app = create_app(config(), ledger=ledger, client=upstream)
+            app = create_app(cfg, ledger=ledger, client=upstream)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://tine") as client:
                 for _ in range(2):
                     response = await client.post(
@@ -132,6 +136,8 @@ def test_invalid_upstream_json_values_preserve_response_and_record_without_cachi
                     assert "x-tine-cache" not in response.headers
                     record = ledger.get("a", response.headers["x-tine-request-id"])
                     assert record["response_body"] is None
+                    assert record["input_tokens"] is None and record["output_tokens"] is None
+                    assert record["baseline_cost_usd"] is None
                     assert record["cost_usd"] is None
                     ledger.update_outcome("a", record["request_id"], True)
         assert len(calls) == 2
@@ -546,6 +552,23 @@ def test_a_fallback_stream_records_its_tokens_but_not_a_cost():
                 assert record["cost_usd"] is None
 
     run(scenario())
+
+
+def test_stream_ignores_duplicate_usage_fields_and_recovers_on_a_valid_event():
+    reader = _StreamUsage("openai")
+    reader.feed(b'data: {"usage":{"prompt_tokens":100,"prompt_')
+    reader.feed(b'tokens":0,"completion_tokens":10}}\n\n')
+    assert reader.tokens() is None
+    reader.feed(b'data: {"usage":{"prompt_tokens":100,"completion_tokens":10}}\n\n')
+    assert reader.tokens()["input_tokens"] == 100
+
+
+def test_duplicate_output_count_cannot_complete_an_anthropic_stream():
+    reader = _StreamUsage("anthropic")
+    reader.feed(b'data: {"type":"message_start","message":{"usage":{"input_tokens":7}}}\n\n')
+    reader.feed(b'data: {"type":"message_delta","usage":{"output_tokens":20,"output_tokens":0}}\n\n')
+    assert reader.tokens()["input_tokens"] == 7
+    assert reader.tokens()["output_tokens"] is None
 
 
 def test_stream_usage_reader_skips_overlong_lines_and_reads_the_last_event_without_a_blank_line():

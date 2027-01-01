@@ -158,12 +158,12 @@ def inert(text: str) -> str:
     return _FRAME_TAG.sub(lambda tag: f"&lt;{tag.group(1)}{tag.group(2)}&gt;", text)
 
 
-def _webhook_object(pairs):
-    """Reject ambiguous fields before a JSON decoder can discard earlier values."""
+def unique_reply_fields(pairs):
+    """Decode one provider or webhook object without silently overwriting fields."""
     result = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("webhook reply contains duplicate JSON fields")
+            raise ValueError("reply contains duplicate JSON fields")
         result[key] = value
     return result
 
@@ -192,7 +192,7 @@ def build_checks(checks: dict, *, upstream, tenant: str, provider: str, body: di
             json={"tenant": tenant, "provider": provider, "model": result.get("model"),
                   "request_id": request_id, "mode": mode, "request": body, "response": result.get("payload")})
         response.raise_for_status()
-        reply = response.json(object_pairs_hook=_webhook_object)
+        reply = response.json(object_pairs_hook=unique_reply_fields)
         if not isinstance(reply, dict) or not isinstance(reply.get("passed"), bool):
             raise ValueError("webhook reply needs a boolean 'passed'")
         # The tenant's CI can report anything, NaN and a 400-digit integer included.
@@ -227,7 +227,7 @@ def build_checks(checks: dict, *, upstream, tenant: str, provider: str, body: di
                   "messages": [{"role": "user", "content": messages[1]["content"]}],
                   "output_config": {"effort": step.get("effort", "medium")}})
         response.raise_for_status()
-        payload = response.json()
+        payload = response.json(object_pairs_hook=unique_reply_fields)
         cost = cost_of("anthropic", step["model"], payload)
         # A parseable approval is not final if the judge was cut off, paused,
         # called a tool, or did not report a normal completion. The call was
