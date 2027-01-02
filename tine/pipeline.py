@@ -77,15 +77,16 @@ def complete_tasks(frame: pd.DataFrame, frontier: str):
     ].copy()
     accepted, excluded = [], []
     for tenant, rows in frame.groupby("tenant", sort=True):
-        models = sorted(rows.model.unique())
+        models = set(rows.model)
         if frontier not in models:
             raise ValueError(f"Frontier {frontier!r} is absent from tenant {tenant!r}")
         for task_id, task_rows in rows.groupby("task_id", sort=True):
-            missing = sorted(set(models) - set(task_rows.model))
-            if missing or task_rows.success.isna().any():
+            missing = sorted(models.difference(task_rows.model))
+            pending = int(task_rows.success.isna().sum())
+            if missing or pending:
                 excluded.append({"tenant": tenant, "task_id": task_id,
-                                 "missing_models": missing,
-                                 "pending_outcomes": int(task_rows.success.isna().sum())})
+                                 "reason": "missing_models" if missing else "pending_only",
+                                 "missing_models": missing, "pending_outcomes": pending})
             else:
                 accepted.append((tenant, task_id))
     keys = set(accepted)
@@ -95,15 +96,39 @@ def complete_tasks(frame: pd.DataFrame, frontier: str):
         raise ValueError("No complete graded tasks remain; supply overlapping known outcomes for every model")
     # Copied prompts must not inflate the number of independent observations.
     # The representative is selected by ID, without reading outcomes or costs.
-    if tasks.groupby(["tenant", "prompt"]).task_type.nunique().gt(1).any():
+    prompts = tasks.groupby(["tenant", "prompt"], sort=False)
+    if prompts.task_type.nunique().gt(1).any():
         raise ValueError("Identical tenant prompts have conflicting task types")
-    copied = tasks.duplicated(["tenant", "prompt"], keep="first")
+    retained = prompts.task_id.transform("first")
+    copied = tasks.task_id != retained
     for row in tasks.loc[copied].itertuples():
         excluded.append({"tenant": row.tenant, "task_id": row.task_id,
-                         "reason": "duplicate_prompt", "missing_models": [], "pending_outcomes": 0})
+                         "reason": "duplicate_prompt", "retained_task_id": retained.at[row.Index],
+                         "missing_models": [], "pending_outcomes": 0})
     tasks = tasks.loc[~copied].reset_index(drop=True)
     frame = frame.merge(tasks[["tenant", "task_id"]], on=["tenant", "task_id"], validate="many_to_one")
     return frame, tasks, excluded
+
+
+def task_coverage(tasks, excluded):
+    """Count each input tenant/task ID once, including tasks with several missing grades."""
+    counts = {"missing_models": 0, "pending_only": 0, "duplicate_prompt": 0}
+    for item in excluded:
+        counts[item["reason"]] += 1
+    return {"input_tasks": len(tasks) + len(excluded), "complete_tasks": len(tasks),
+            "excluded_tasks": len(excluded), "excluded_by_reason": counts}
+
+
+def task_coverage_note(summary):
+    """Describe the same exclusions in router and cascade reports."""
+    note = f"Retained {summary['complete_tasks']} of {summary['input_tasks']} input tasks."
+    if not summary["excluded_tasks"]:
+        return note
+    counts = summary["excluded_by_reason"]
+    duplicates = counts["duplicate_prompt"]
+    return (f"{note} Excluded {summary['excluded_tasks']} ({counts['missing_models']} with missing model rows, "
+            f"{counts['pending_only']} with all model rows but pending grades, "
+            f"{duplicates} duplicate prompt{'s' if duplicates != 1 else ''}). See `excluded.json` for task IDs.")
 
 
 def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42, loss="degradation"):
@@ -129,7 +154,7 @@ def preflight(frame, frontier, *, epsilon=0.02, delta=0.05, seed=42, loss="degra
         "loss": loss,
         "risk_task_assumption": "zero degradations and zero gains" if loss == "net" else "zero degradations",
         "minimum_risk_tasks_at_zero_degradations": minimum,
-        "complete_tasks": len(tasks), "groups": groups, "excluded": excluded,
+        **task_coverage(tasks, excluded), "groups": groups, "excluded": excluded,
     }
 
 
@@ -352,8 +377,8 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
                "feature_source": "supplied_embeddings" if lookup else "train_only_tfidf",
                "embedding_sha256": embedding_sha256,
                "embedding_fingerprint_format": "tine-embedding-features-v1" if lookup else None,
-               "dataset_sha256": provenance.hexdigest(), "complete_tasks": len(tasks),
-               "excluded_tasks": len(excluded), "family_size": family_size,
+               "dataset_sha256": provenance.hexdigest(), **task_coverage(tasks, excluded),
+               "family_size": family_size,
                "latency_samples_requested": latency_samples,
                "metrics": all_metrics, "group_metrics": group_metrics,
                "split_counts": tasks.groupby(["tenant", "split"]).size().reset_index(name="tasks").to_dict(orient="records"),
@@ -391,7 +416,7 @@ def _run_experiment(frame, frontier, output, *, epsilon, delta, seed,
     fallbacks = sum(row["force_frontier"] for row in evaluated)
     loss_label = "net accuracy loss" if loss == "net" else "degradation rate"
     report = ["# Tine offline report", "", "Contains SYNTHETIC outcomes — not benchmark evidence." if synthetic else "Existing graded outcomes; held-out test split.", "",
-              f"Complete tasks: {len(tasks)}. Excluded incomplete/pending tasks: {len(excluded)}.",
+              task_coverage_note(summary),
               f"Frontier: `{frontier}`. Epsilon: {epsilon}. Delta: {delta}. Rule: {rule}. Loss: {loss}.", "",
               *((["Relative rule: a model is eligible when its predicted success, compared with the frontier's own, clears the threshold (0.5 = as likely as the frontier).", ""]
                  if rule == "relative" else [])

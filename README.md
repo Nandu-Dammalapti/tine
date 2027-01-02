@@ -137,6 +137,10 @@ The `combine-outcomes` JSON report counts tasks with at least one retained row i
 
 These counts precede prompt deduplication and split assignment. Use `preflight` on the pooled file to check calibration sample sizes.
 
+`preflight`, `run` and `cascade` count each tenant/task ID once. In their JSON summaries, `complete_tasks` plus `excluded_tasks` equals `input_tasks`. The `excluded_by_reason` counts use the same priority for `missing_models` and `pending_only` as the table above. Among fully graded tasks with identical prompts in a tenant, Tine keeps the first task ID in text sort order and counts the others as `duplicate_prompt`.
+
+To trace an exclusion, see `excluded` in the preflight output or `excluded.json` in a run or cascade directory. Duplicate entries include `retained_task_id`. The file lists task IDs and reasons without copying prompt text.
+
 `python -m tine combine-outcomes` can append fresh outcome files to an existing pool while preserving `source_task_type` and reporting every source. Missing source labels use another recorded label for the same tenant/task, or that row's current task type, before `--task-type` relabels the pool. Conflicting source labels for one task are rejected. Source names such as `NA` remain literal text when reloading CSV files.
 
 Use `--exclude-model openrouter` to exclude that exact model name. Repeat the flag for more names. The Python API accepts `exclude_models="openrouter"` or an iterable of names. Check `unmatched_exclusions` in the JSON report for names absent from every input. Explicit exclusions appear as `excluded_by_request` even when a model also lacks pricing or coverage. Models with zero cost on every row are dropped by default. Use `--keep-unpriced-models` only when treating them as free is appropriate.
