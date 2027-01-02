@@ -32,7 +32,7 @@ from tine.calibration import _integer, _matrices, _probability, clopper_pearson_
 from tine.artifacts import experiment_output
 from tine.checks import prepare_checks
 from tine.numeric import observed_array, real_array
-from tine.pipeline import complete_tasks, embedding_fingerprint, load_embeddings, matrix
+from tine.pipeline import complete_tasks, embedding_fingerprint, load_embeddings, matrix, task_coverage, task_coverage_note
 from tine.routing import METHODS, TASK_COLUMNS, Router
 
 DEFAULT_GATE_THRESHOLDS = (0.5, 0.6, 0.7, 0.8, 0.9)
@@ -387,7 +387,7 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
     its own rate, independently of the task.
     Seeds, epsilons and active numeric catch settings must each be unique so
     each split contributes once per setting and method to the summary.
-    Writes cascade-runs.csv, cascade-summary.csv, cascade-summary.json, report.md.
+    Writes cascade-runs.csv, cascade-summary.csv, cascade-summary.json, excluded.json and report.md.
 
     With ``gate_method`` (a router predictor) or ``response_check``, each seed
     instead splits tasks by ``fit_fractions`` into train / score-calibration /
@@ -560,9 +560,8 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
                     mean_calls=("mean_calls", "mean"),
                     most_common_chain=("chain", lambda c: c.value_counts().index[0]))
                .reset_index())
-    result = {"frontier": frontier, "models": models, "complete_tasks": len(tasks),
-              "synthetic": synthetic,
-              "excluded_tasks": len(excluded), "fractions": list(fractions),
+    result = {"frontier": frontier, "models": models, **task_coverage(tasks, excluded),
+              "synthetic": synthetic, "fractions": list(fractions),
               "seeds": len(seeds), "seed_values": seeds,
               "delta": delta, "check_mode": "measured" if measured is not None else "simulated",
               "shortlist": shortlist,
@@ -591,7 +590,8 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
     report = "\n".join([
         "# Tine escalation-chain experiment", "",
         "Contains SYNTHETIC outcomes — not benchmark evidence." if synthetic else "Existing graded outcomes; held-out test split.", "",
-        f"Frontier: `{frontier}`. Complete tasks: {len(tasks)}. Seeds: {len(seeds)}.",
+        f"Frontier: `{frontier}`. Seeds: {len(seeds)}.",
+        task_coverage_note(result),
         f"Each seed splits tasks {fractions} into "
         f"{'train / score-calibration / ' if fitted else ''}choose / certify / test parts.",
         *(["Shortlist rule `measured`: candidates ranked per epsilon by their measured check results",
@@ -623,6 +623,7 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
         "",
     ])
     with experiment_output(output) as staged:
+        (staged / "excluded.json").write_text(json.dumps(excluded, indent=2) + "\n", encoding="utf-8")
         runs.to_csv(staged / "cascade-runs.csv", index=False)
         summary.to_csv(staged / "cascade-summary.csv", index=False)
         (staged / "cascade-summary.json").write_text(

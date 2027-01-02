@@ -90,6 +90,65 @@ def test_duplicate_tasks_cannot_inflate_calibration_sample_size():
     assert excluded[0]["reason"] == "duplicate_prompt"
 
 
+@pytest.mark.parametrize("experiment", ["run", "cascade"])
+def test_task_exclusions_reconcile_with_preflight_and_outputs(tmp_path, experiment):
+    from tine.cascade import run_cascade_experiment
+
+    clean = synthetic_fixture(60)
+    example = clean.loc[clean.task_id == "synthetic-0"]
+    # All three copies have the same prompt. Only a fully graded copy is a duplicate.
+    missing = example.loc[example.model != "mid"].assign(task_id="a-missing", success=None)
+    pending = example.assign(task_id="b-pending", success=None)
+    duplicate = example.assign(task_id="z-copy")
+    frame = pd.concat([missing, pending, duplicate, clean], ignore_index=True)
+    readiness = preflight(frame, "frontier")
+    if experiment == "run":
+        run, options = run_experiment, {"thresholds": [0.5]}
+        summary, decisions = "summary.json", "decisions.csv"
+    else:
+        run, options = run_cascade_experiment, {"seeds": [0], "catches": [1.0], "epsilons": [0.02]}
+        summary, decisions = "cascade-summary.json", "cascade-runs.csv"
+    result = run(frame, "frontier", tmp_path, **options)
+    for report in (readiness, result, json.loads((tmp_path / summary).read_text())):
+        assert report["input_tasks"] == 63
+        assert report["complete_tasks"] == 60
+        assert report["excluded_tasks"] == 3
+        assert report["excluded_by_reason"] == {"missing_models": 1, "pending_only": 1, "duplicate_prompt": 1}
+    details = json.loads((tmp_path / "excluded.json").read_text())
+    assert details == readiness["excluded"]
+    assert all("prompt" not in item for item in details)
+    by_id = {item["task_id"]: item for item in details}
+    assert by_id["a-missing"]["reason"] == "missing_models"
+    assert by_id["a-missing"]["missing_models"] == ["mid"]
+    assert by_id["a-missing"]["pending_outcomes"] == 2
+    assert by_id["b-pending"]["reason"] == "pending_only"
+    assert by_id["z-copy"]["reason"] == "duplicate_prompt"
+    assert by_id["z-copy"]["retained_task_id"] == "synthetic-0"
+    text = (tmp_path / "report.md").read_text()
+    assert "Retained 60 of 63" in text and "1 duplicate" in text and "excluded.json" in text
+
+    # Reusing the output directory must clear the previous exclusion records.
+    before = (tmp_path / decisions).read_bytes()
+    run(clean, "frontier", tmp_path, **options)
+    assert (tmp_path / decisions).read_bytes() == before
+    assert json.loads((tmp_path / "excluded.json").read_text()) == []
+    updated = json.loads((tmp_path / summary).read_text())
+    assert updated["excluded_by_reason"] == dict.fromkeys(result["excluded_by_reason"], 0)
+    assert "Retained 60 of 60" in (tmp_path / "report.md").read_text()
+
+
+def test_duplicate_references_stay_within_each_tenant():
+    frame = synthetic_fixture(10)
+    other = frame.assign(tenant="other", task_id="other-" + frame.task_id)
+    copies = pd.concat([frame.iloc[:3], other.iloc[:3]]).assign(task_id="z-copy")
+    mixed = pd.concat([copies, other, frame], ignore_index=True).sample(frac=1, random_state=7)
+    _, tasks, excluded = complete_tasks(mixed, "frontier")
+    assert len(tasks) == 20
+    assert {row["tenant"]: row["retained_task_id"] for row in excluded} == {
+        "synthetic": "synthetic-0", "other": "other-synthetic-0",
+    }
+
+
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "\r"])
 def test_csv_import_keeps_distinct_multiline_prompts_for_evaluation(tmp_path, separator):
     # The record separators are independent of the line endings inside quotes.
