@@ -77,6 +77,17 @@ def test_select_respects_epsilon_and_falls_back():
     assert select_chain(OUTCOMES, COSTS, 2, catch=0.0, epsilon=0.0) == []
 
 
+def test_cascade_rejects_a_pending_second_tenant_without_replacing_results(tmp_path):
+    frame = synthetic_fixture(n_tasks=60)
+    pending = frame.loc[frame.task_id == frame.task_id.iloc[0]].assign(tenant="other", success=None)
+    mixed = pd.concat([frame, pending], ignore_index=True)
+    report = tmp_path / "report.md"
+    report.write_text("previous report")
+    with pytest.raises(ValueError, match="one tenant"):
+        run_cascade_experiment(mixed, "frontier", tmp_path, seeds=[0], epsilons=[0.02], catches=[1.0])
+    assert report.read_text() == "previous report"
+
+
 def test_experiment_writes_held_out_summary(tmp_path):
     frame = synthetic_fixture(n_tasks=200, seed=5)
     result = run_cascade_experiment(frame, "frontier", tmp_path, seeds=range(3),

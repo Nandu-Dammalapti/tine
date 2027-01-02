@@ -158,9 +158,7 @@ def freeze_policy(frame, frontier: str, checks, *, epsilon: float, delta: float 
         raise ValueError(f"answer_compare must be one of {list(ANSWER_COMPARE_MODES)}")
     epsilon = _probability(epsilon, "epsilon", open_interval=True)
     delta = _probability(delta, "delta", open_interval=True)
-    frame, tasks, excluded = complete_tasks(frame, frontier)
-    if tasks.tenant.nunique() != 1 or tasks.task_type.nunique() != 1:
-        raise ValueError("Freeze a policy for one tenant and one task type at a time")
+    frame, tasks, excluded = complete_tasks(frame, frontier, single_tenant=True, single_task_type=True)
     models = sorted(frame.model.unique())
     frontier_index = models.index(frontier)
     outcomes = matrix(frame, tasks, models, "success", boolean=True)

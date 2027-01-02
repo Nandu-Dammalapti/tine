@@ -31,6 +31,33 @@ def recorded(tasks=600, seed=0):
     return pd.DataFrame(rows), pd.DataFrame(checks)
 
 
+@pytest.mark.parametrize("column,scope", [("tenant", "one tenant"), ("task_type", "one task type")])
+@pytest.mark.parametrize("reason", ["pending", "missing"])
+def test_freeze_rejects_mixed_inputs_even_when_one_group_would_be_excluded(column, scope, reason):
+    frame, checks = recorded(tasks=60)
+    extra = frame.iloc[:4].copy()
+    extra[column] = "other"
+    extra["task_id"] = "extra-" + extra.task_id
+    if reason == "pending":
+        extra["success"] = None
+    else:
+        # Both models appear in the group, but on separate tasks.
+        extra = extra.iloc[[0, 3]]
+    mixed = pd.concat([frame, extra], ignore_index=True)
+    with pytest.raises(ValueError, match=scope):
+        freeze_policy(mixed, "frontier", checks, epsilon=0.02, tenant="other")
+
+
+def test_freeze_excludes_pending_tasks_within_one_source_and_keeps_rename():
+    frame, checks = recorded(tasks=60)
+    frame["success"] = frame.success.astype(object)
+    frame.loc[0, "success"] = None
+    policy = freeze_policy(frame, "frontier", checks, epsilon=0.02, tenant="other")
+    assert policy["tenant"] == "other" and policy["provenance"]["outcomes_tenant"] == "acme"
+    assert policy["provenance"]["complete_tasks"] == 59
+    assert policy["provenance"]["excluded_tasks"] == 1
+
+
 def test_freeze_policy_certifies_an_agreement_stage_and_reports_held_out_savings():
     frame, checks = recorded()
     policy = freeze_policy(frame, "frontier", checks, epsilon=0.02)

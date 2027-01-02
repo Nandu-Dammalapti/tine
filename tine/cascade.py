@@ -445,9 +445,7 @@ def run_cascade_experiment(frame, frontier: str, output, *, epsilons=(0.02, 0.01
         column in frame and frame[column].eq("synthetic").any()
         for column in ("cost_source", "success_label_source")
     ))
-    frame, tasks, excluded = complete_tasks(frame, frontier)
-    if tasks.tenant.nunique() != 1:
-        raise ValueError("Run the cascade experiment on one tenant at a time")
+    frame, tasks, excluded = complete_tasks(frame, frontier, single_tenant=True)
     models = sorted(frame.model.unique())
     frontier_index = models.index(frontier)
     outcomes = matrix(frame, tasks, models, "success", boolean=True)

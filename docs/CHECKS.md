@@ -6,10 +6,13 @@ such as public examples or customer tests. Keep the independent grading outcome
 separate: using hidden benchmark grades as the check gives an optimistic oracle,
 not measured checker performance.
 
-The CSV requires `task_id`, `model`, and `passed`. Include `tenant` when sharing a
-file between tenants. Each experiment evaluates one tenant. Rows for other tenants,
-tasks, or models are ignored and counted in the coverage report. Without a tenant
-column, the file is interpreted as belonging to the single evaluated tenant.
+Supply outcomes for one tenant per `tine cascade` experiment. Tine checks the
+tenant on all input rows before excluding pending or incomplete tasks.
+
+The checks CSV requires `task_id`, `model`, and `passed`. Include `tenant` when
+sharing a checks file between tenants. Tine ignores checks for other tenants,
+tasks, or models and counts them in the coverage report. Without a tenant column,
+the checks file is interpreted as belonging to the single evaluated tenant.
 
 Accepted check labels are true/false or zero/one. An empty field is unknown.
 Unknown and missing checks pass without evidence: the simulation cannot assume

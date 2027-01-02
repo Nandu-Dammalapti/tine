@@ -53,8 +53,11 @@ certified experiment does. The file it writes holds:
   answers are compared exactly, as before. It must match the `--answer-compare` given
   to `scripts/agreement_pairs.py` when the checks were built.
 
-`--tenant NAME` names the tenant in the file (default: the tenant in `--input`).
-When it differs, the outcomes' tenant is kept in `provenance.outcomes_tenant`. Do not
+`--tenant NAME` sets the tenant name in the policy file. It does not filter
+`--input`. Supply outcomes for exactly one source tenant and one task type.
+Tine checks both before dropping incomplete or pending tasks, even if every
+task from a second group would be dropped. By default the policy keeps the
+source tenant's name. When renamed, the source is kept in `provenance.outcomes_tenant`. Do not
 edit `tenant` by hand: it shows as an edit. `freeze-policy` refuses an epsilon of 0
 or 1.
 

@@ -69,9 +69,16 @@ def split_tasks(tasks: pd.DataFrame, seed: int = 42) -> pd.DataFrame:
     return tasks
 
 
-def complete_tasks(frame: pd.DataFrame, frontier: str):
-    """Drop entire incomplete tasks, report exclusions; never impute outcomes."""
+def complete_tasks(frame: pd.DataFrame, frontier: str, *, single_tenant: bool = False,
+                   single_task_type: bool = False):
+    """Check the requested input scope, then drop incomplete tasks without imputing outcomes."""
     frame = validate_outcomes(frame)
+    # Filtering can erase an entire tenant or task type when none of its tasks
+    # have complete grades. Check the source before that evidence disappears.
+    if single_tenant and frame.tenant.nunique() != 1:
+        raise ValueError("Supply outcomes for one tenant at a time, including pending and incomplete tasks")
+    if single_task_type and frame.task_type.nunique() != 1:
+        raise ValueError("Supply outcomes for one task type at a time, including pending and incomplete tasks")
     tasks = frame.drop_duplicates(["tenant", "task_id"])[
         ["tenant", "task_id", "prompt", "task_type"]
     ].copy()
